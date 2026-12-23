@@ -66,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -78,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.shortsflow.app.R
@@ -178,16 +180,17 @@ fun ShortVideoPlayerPage(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
+            .clipToBounds()
     ) {
-        // 1) Instant thumbnail backdrop
+        // 1) Instant thumbnail backdrop fitted to device screen
         AsyncImage(
             model = video.thumbnailUrl.ifBlank { video.fallbackThumbnailUrl },
             contentDescription = effectiveTitle,
-            contentScale = ContentScale.Crop,
+            contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2) TextureView-backed PlayerView attached for active AND pre-warmed adjacent pages
+        // 2) TextureView-backed PlayerView fitted cleanly to device screen size
         if ((isActive || isPrewarmedVisible) && boundPlayer != null) {
             var playerViewRef by remember(video.id) { mutableStateOf<PlayerView?>(null) }
 
@@ -204,16 +207,22 @@ fun ShortVideoPlayerPage(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                         player = boundPlayer
                         playerViewRef = this
                     }
                 },
                 update = { view ->
+                    if (view.resizeMode != AspectRatioFrameLayout.RESIZE_MODE_FIT) {
+                        view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
                     if (view.player !== boundPlayer) {
                         view.player = boundPlayer
                     }
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
             )
         }
 

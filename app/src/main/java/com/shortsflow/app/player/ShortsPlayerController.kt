@@ -68,7 +68,7 @@ class ShortsPlayerController(
             .setLoadControl(buildLoadControl())
             .build()
             .apply {
-                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
                 repeatMode = Player.REPEAT_MODE_ONE
                 playWhenReady = false
             }

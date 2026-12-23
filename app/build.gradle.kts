@@ -13,8 +13,8 @@ android {
         applicationId = "com.shortsflow.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.2.1"
 
         val recoveryPubKeyB64 = (project.findProperty("RECOVERY_MASTER_PUBLIC_KEY_B64") as? String)
             ?: System.getenv("RECOVERY_MASTER_PUBLIC_KEY_B64")
