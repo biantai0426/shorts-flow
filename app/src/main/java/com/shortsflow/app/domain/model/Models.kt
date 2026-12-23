@@ -98,5 +98,6 @@ data class AppPreferences(
     val defaultPlaybackSpeed: Float = 1.0f,
     val autoAdvanceNext: Boolean = false,
     val region: ContentRegion = ContentRegion.JP,
-    val showSeekBarAlways: Boolean = true
+    val showSeekBarAlways: Boolean = true,
+    val volumeKeyNavigationEnabled: Boolean = true
 )

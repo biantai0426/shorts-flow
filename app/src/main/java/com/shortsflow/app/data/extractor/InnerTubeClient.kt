@@ -1,5 +1,6 @@
 package com.shortsflow.app.data.extractor
 
+import com.shortsflow.app.data.auth.AuthCookieStore
 import com.shortsflow.app.domain.model.ContentRegion
 import com.shortsflow.app.domain.model.ShortVideo
 import kotlinx.coroutines.Dispatchers
@@ -17,12 +18,19 @@ data class InnerTubeFeedPage(
     val continuation: String? = null
 )
 
+data class AccountMenuProfile(
+    val name: String,
+    val handle: String,
+    val avatarUrl: String
+)
+
 /**
- * Direct YouTube InnerTube client for discovering infinite Shorts feeds
- * (reel_watch_sequence, FEshorts browse, Shorts-filtered search).
+ * Direct YouTube InnerTube client supporting both anonymous and signed-in (Cookie + SAPISIDHASH)
+ * personalized Shorts feeds, subscriptions feed, likes, channel subscribe, and account info.
  */
 class InnerTubeClient(
-    private val client: OkHttpClient
+    private val client: OkHttpClient,
+    private val authCookieStore: AuthCookieStore
 ) {
     companion object {
         private const val BASE_URL = "https://www.youtube.com/youtubei/v1"
@@ -46,20 +54,29 @@ class InnerTubeClient(
 
     @Throws(IOException::class)
     private fun postJson(endpoint: String, payload: JSONObject, region: ContentRegion): JSONObject {
-        val request = Request.Builder()
+        val builder = Request.Builder()
             .url("$BASE_URL/$endpoint?prettyPrint=false")
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .header("User-Agent", NewPipeDownloader.USER_AGENT)
             .header("Content-Type", "application/json")
-            .header("Origin", "https://www.youtube.com")
+            .header("Origin", AuthCookieStore.YOUTUBE_ORIGIN)
             .header("Referer", "https://www.youtube.com/shorts")
             .header("X-YouTube-Client-Name", "1")
             .header("X-YouTube-Client-Version", CLIENT_VERSION)
             .header("Accept-Language", "${region.languageCode}-${region.countryCode},${region.languageCode};q=0.9")
-            .header("Cookie", "SOCS=CAI")
-            .build()
 
-        client.newCall(request).execute().use { response ->
+        val authCookie = authCookieStore.getCookieHeader()
+        val authHeader = authCookieStore.buildAuthorizationHeader()
+        if (!authCookie.isNullOrBlank() && !authHeader.isNullOrBlank()) {
+            builder.header("Cookie", "$authCookie; SOCS=CAI")
+            builder.header("Authorization", authHeader)
+            builder.header("X-Origin", AuthCookieStore.YOUTUBE_ORIGIN)
+            builder.header("X-Goog-AuthUser", "0")
+        } else {
+            builder.header("Cookie", "SOCS=CAI")
+        }
+
+        client.newCall(builder.build()).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful || body.isBlank()) {
                 throw IOException("InnerTube $endpoint failed: HTTP ${response.code}")
@@ -69,7 +86,83 @@ class InnerTubeClient(
     }
 
     /**
+     * Fetches signed-in YouTube user profile (display name, handle, avatar) via account_menu.
+     */
+    suspend fun fetchAccountProfile(region: ContentRegion = ContentRegion.JP): AccountMenuProfile? =
+        withContext(Dispatchers.IO) {
+            if (!authCookieStore.isLoggedIn) return@withContext null
+            val payload = JSONObject().apply {
+                put("context", buildContext(region))
+                put("deviceTheme", "DEVICE_THEME_SUPPORTED")
+                put("userInterfaceTheme", "USER_INTERFACE_THEME_DARK")
+            }
+            val json = postJson("account/account_menu", payload, region)
+            val header = findFirstObjectByKey(json, "activeAccountHeaderRenderer") ?: return@withContext null
+            val name = extractText(header.optJSONObject("accountName"))
+            val handle = extractText(header.optJSONObject("channelHandle"))
+                .ifBlank { extractText(header.optJSONObject("email")) }
+            val avatar = extractBestThumbnail(header.optJSONObject("accountPhoto")).orEmpty()
+            AccountMenuProfile(
+                name = name.ifBlank { "YouTube アカウント" },
+                handle = handle,
+                avatarUrl = avatar
+            )
+        }
+
+    /**
+     * Likes or removes like on a video using the signed-in YouTube account.
+     */
+    suspend fun setVideoLiked(
+        videoId: String,
+        liked: Boolean,
+        region: ContentRegion = ContentRegion.JP
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!authCookieStore.isLoggedIn) return@withContext false
+        val endpoint = if (liked) "like/like" else "like/removelike"
+        val payload = JSONObject().apply {
+            put("context", buildContext(region))
+            put(
+                "target",
+                JSONObject().apply {
+                    put("videoId", videoId)
+                }
+            )
+        }
+        postJson(endpoint, payload, region)
+        true
+    }
+
+    /**
+     * Subscribes or unsubscribes a channel on the signed-in YouTube account when channelId (UC...) is available.
+     */
+    suspend fun setChannelSubscribed(
+        channelUrl: String,
+        subscribe: Boolean,
+        region: ContentRegion = ContentRegion.JP
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!authCookieStore.isLoggedIn) return@withContext false
+        val channelId = extractChannelId(channelUrl) ?: return@withContext false
+        val endpoint = if (subscribe) "subscription/subscribe" else "subscription/unsubscribe"
+        val payload = JSONObject().apply {
+            put("context", buildContext(region))
+            put("channelIds", JSONArray().put(channelId))
+        }
+        postJson(endpoint, payload, region)
+        true
+    }
+
+    /**
+     * Fetches Shorts from the signed-in user's YouTube Subscriptions feed (FEsubscriptions).
+     */
+    suspend fun fetchSubscriptionsShorts(region: ContentRegion = ContentRegion.JP): List<ShortVideo> =
+        withContext(Dispatchers.IO) {
+            if (!authCookieStore.isLoggedIn) return@withContext emptyList()
+            browseShorts("FEsubscriptions", region)
+        }
+
+    /**
      * Fetches a sequence of Shorts recommendations using InnerTube's reel_watch_sequence.
+     * When logged in, YouTube automatically personalizes this feed to the user's account!
      */
     suspend fun fetchReelWatchSequence(
         seedVideoId: String? = null,
@@ -141,7 +234,7 @@ class InnerTubeClient(
     }
 
     /**
-     * Discovers Shorts from YouTube's browse endpoints (home / trending / shorts shelves).
+     * Discovers Shorts from YouTube's browse endpoints (home / trending / subscriptions).
      */
     suspend fun browseShorts(
         browseId: String = "FEwhat_to_watch",
@@ -172,7 +265,6 @@ class InnerTubeClient(
         val payload = JSONObject().apply {
             put("context", buildContext(region))
             put("query", effectiveQuery)
-            // sp for short duration videos (<4 min) + videos only
             put("params", "EgIQAQ%3D%3D")
         }
         val json = postJson("search", payload, region)
@@ -181,22 +273,45 @@ class InnerTubeClient(
         collected.values.toList()
     }
 
+    private fun extractChannelId(channelUrl: String): String? {
+        val match = Regex("/channel/(UC[A-Za-z0-9_-]{20,})").find(channelUrl)
+        return match?.groupValues?.get(1)
+    }
+
+    private fun findFirstObjectByKey(node: Any?, targetKey: String): JSONObject? {
+        when (node) {
+            is JSONObject -> {
+                val direct = node.optJSONObject(targetKey)
+                if (direct != null) return direct
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val found = findFirstObjectByKey(node.opt(keys.next()), targetKey)
+                    if (found != null) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val found = findFirstObjectByKey(node.opt(i), targetKey)
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
+    }
+
     private fun collectShortsRecursively(node: Any?, out: LinkedHashMap<String, ShortVideo>) {
         when (node) {
             is JSONObject -> {
-                // 1) Modern Shorts lockup view model
                 val lockup = node.optJSONObject("shortsLockupViewModel")
                 if (lockup != null) {
                     parseShortsLockup(lockup)?.let { out.putIfAbsent(it.id, it) }
                 }
 
-                // 2) Legacy reelItemRenderer
                 val reelItem = node.optJSONObject("reelItemRenderer")
                 if (reelItem != null) {
                     parseReelItemRenderer(reelItem)?.let { out.putIfAbsent(it.id, it) }
                 }
 
-                // 3) videoRenderer that links to a reelWatchEndpoint or has Shorts badge
                 val videoRenderer = node.optJSONObject("videoRenderer")
                 if (videoRenderer != null) {
                     parseShortVideoRenderer(videoRenderer)?.let { out.putIfAbsent(it.id, it) }
@@ -277,7 +392,6 @@ class InnerTubeClient(
         val lengthText = extractText(renderer.optJSONObject("lengthText"))
         val durationSeconds = parseDurationText(lengthText)
 
-        // Include if explicitly a Short reel OR <= 180s (YouTube Shorts max length is 3 min)
         if (!hasReelEndpoint && (durationSeconds <= 0 || durationSeconds > 180)) {
             return null
         }

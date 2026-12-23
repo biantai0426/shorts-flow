@@ -1,6 +1,7 @@
 package com.shortsflow.app.ui.components
 
 import android.content.Intent
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -28,16 +29,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.VolumeOff
@@ -75,9 +78,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.shortsflow.app.R
 import com.shortsflow.app.domain.model.ResolvedStream
 import com.shortsflow.app.domain.model.ShortVideo
 import com.shortsflow.app.domain.model.VideoQualityOption
@@ -93,14 +96,18 @@ fun ShortVideoPlayerPage(
     resolvedStream: ResolvedStream?,
     selectedQuality: VideoQualityOption?,
     isActive: Boolean,
+    isPrewarmedVisible: Boolean,
     isLoadingStream: Boolean,
     streamError: String?,
     isFavorite: Boolean,
+    isLoggedIn: Boolean,
+    isYouTubeLiked: Boolean,
     isSubscribed: Boolean,
     showSeekBar: Boolean,
     playerController: ShortsPlayerController,
     playerState: PlayerUiState,
     onRetry: () -> Unit,
+    onToggleYouTubeLike: () -> Unit,
     onToggleFavorite: () -> Unit,
     onDoubleTapFavorite: () -> Unit,
     onToggleSubscribe: () -> Unit,
@@ -116,20 +123,20 @@ fun ShortVideoPlayerPage(
     var showDoubleTapHeart by remember { mutableStateOf(false) }
     val heartScale = remember { Animatable(0f) }
 
-    // Seek bar progress polling only while active
     var currentPosMs by remember(video.id) { mutableLongStateOf(0L) }
     var durationMs by remember(video.id) { mutableLongStateOf(0L) }
     var isScrubbing by remember(video.id) { mutableStateOf(false) }
     var scrubProgress by remember(video.id) { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(isActive, video.id) {
+    LaunchedEffect(isActive, video.id, playerState.poolVersion) {
         if (!isActive) return@LaunchedEffect
         while (true) {
             if (!isScrubbing && playerState.currentVideoId == video.id) {
-                val dur = playerController.exoPlayer.duration.coerceAtLeast(0L)
-                val pos = playerController.exoPlayer.currentPosition.coerceAtLeast(0L)
-                durationMs = dur
-                currentPosMs = pos
+                val player = playerController.activePlayer
+                if (player != null) {
+                    durationMs = player.duration.coerceAtLeast(0L)
+                    currentPosMs = player.currentPosition.coerceAtLeast(0L)
+                }
             }
             delay(200)
         }
@@ -162,12 +169,17 @@ fun ShortVideoPlayerPage(
     val effectiveDate = resolvedStream?.uploadDate?.ifBlank { video.uploadDate } ?: video.uploadDate
     val effectiveVerified = resolvedStream?.isVerified ?: video.isVerified
 
+    // Re-evaluate bound ExoPlayer whenever the 3-slot pool updates
+    val boundPlayer = remember(video.id, playerState.poolVersion) {
+        playerController.playerFor(video.id)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // 1) Thumbnail backdrop (prevents black flash while swiping or buffering)
+        // 1) Instant thumbnail backdrop
         AsyncImage(
             model = video.thumbnailUrl.ifBlank { video.fallbackThumbnailUrl },
             contentDescription = effectiveTitle,
@@ -175,11 +187,11 @@ fun ShortVideoPlayerPage(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2) Active Media3 PlayerView surface
-        if (isActive) {
-            var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+        // 2) TextureView-backed PlayerView attached for active AND pre-warmed adjacent pages
+        if ((isActive || isPrewarmedVisible) && boundPlayer != null) {
+            var playerViewRef by remember(video.id) { mutableStateOf<PlayerView?>(null) }
 
-            DisposableEffect(playerController) {
+            DisposableEffect(video.id) {
                 onDispose {
                     playerViewRef?.player = null
                 }
@@ -187,28 +199,25 @@ fun ShortVideoPlayerPage(
 
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
+                    (LayoutInflater.from(ctx).inflate(R.layout.shorts_player_view, null) as PlayerView).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
-                        useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                        player = playerController.exoPlayer
+                        player = boundPlayer
                         playerViewRef = this
                     }
                 },
                 update = { view ->
-                    if (view.player !== playerController.exoPlayer) {
-                        view.player = playerController.exoPlayer
+                    if (view.player !== boundPlayer) {
+                        view.player = boundPlayer
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
         }
 
-        // 3) Gesture layer: single tap play/pause, double tap bookmark, hold for 2x speed
+        // 3) Gesture layer: single tap play/pause, double tap favorite/like, hold for 2x speed
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -247,7 +256,7 @@ fun ShortVideoPlayerPage(
                 }
         )
 
-        // 4) Top & bottom subtle gradient scrims for readability
+        // 4) Top & bottom gradient scrims
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -271,7 +280,7 @@ fun ShortVideoPlayerPage(
                 )
         )
 
-        // 5) Hold-to-2x-speed pill indicator
+        // 5) Hold-to-2x-speed pill
         AnimatedVisibility(
             visible = isSpeedBoosted,
             enter = fadeIn() + scaleIn(),
@@ -304,7 +313,7 @@ fun ShortVideoPlayerPage(
             }
         }
 
-        // 6) Center play/pause animated feedback
+        // 6) Center play/pause overlay
         AnimatedVisibility(
             visible = tapIndicatorPlaying != null || (isActive && !playerState.isPlaying && !isLoadingStream && !playerState.isBuffering && streamError == null && playerState.playbackError == null && playerState.currentVideoId == video.id),
             enter = fadeIn(tween(120)) + scaleIn(tween(120), initialScale = 0.8f),
@@ -327,7 +336,7 @@ fun ShortVideoPlayerPage(
             }
         }
 
-        // 7) Double-tap crimson heart animation
+        // 7) Double-tap crimson heart burst
         if (showDoubleTapHeart) {
             Icon(
                 imageVector = Icons.Rounded.Favorite,
@@ -343,7 +352,7 @@ fun ShortVideoPlayerPage(
             )
         }
 
-        // 8) Loading indicator while resolving or buffering
+        // 8) Loading indicator (only shown if not yet pre-buffered)
         if (isActive && (isLoadingStream || (playerState.isBuffering && playerState.currentVideoId == video.id)) && streamError == null && playerState.playbackError == null) {
             CircularProgressIndicator(
                 color = ShortsCrimson,
@@ -354,7 +363,7 @@ fun ShortVideoPlayerPage(
             )
         }
 
-        // 9) Error overlay with retry
+        // 9) Error card with retry
         val combinedError = streamError ?: if (playerState.currentVideoId == video.id) playerState.playbackError else null
         if (isActive && combinedError != null) {
             Surface(
@@ -403,9 +412,8 @@ fun ShortVideoPlayerPage(
                 .align(Alignment.BottomEnd)
                 .padding(end = 12.dp, bottom = if (showSeekBar) 60.dp else 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Channel avatar
             Box(
                 modifier = Modifier
                     .size(48.dp)
@@ -426,9 +434,19 @@ fun ShortVideoPlayerPage(
                 )
             }
 
+            // Real YouTube Like button when signed into Google account
+            if (isLoggedIn) {
+                ActionRailButton(
+                    icon = if (isYouTubeLiked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+                    label = if (effectiveLikes > 0) Formatters.formatCount(effectiveLikes) else "高評価",
+                    tint = if (isYouTubeLiked) ShortsCrimson else Color.White,
+                    onClick = onToggleYouTubeLike
+                )
+            }
+
             ActionRailButton(
                 icon = if (isFavorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                label = if (effectiveLikes > 0) Formatters.formatCount(effectiveLikes) else if (isFavorite) "保存済" else "保存",
+                label = if (!isLoggedIn && effectiveLikes > 0) Formatters.formatCount(effectiveLikes) else if (isFavorite) "保存済" else "保存",
                 tint = if (isFavorite) ShortsCrimson else Color.White,
                 onClick = onToggleFavorite
             )
@@ -469,7 +487,7 @@ fun ShortVideoPlayerPage(
             )
         }
 
-        // 11) Bottom-left channel info & expandable title/description
+        // 11) Bottom-left channel info & expandable description
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -563,7 +581,6 @@ fun ShortVideoPlayerPage(
                 }
             }
 
-            // Meta line: views, upload date, active speed pill
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)

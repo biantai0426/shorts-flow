@@ -24,6 +24,7 @@ class PreferencesStore(private val context: Context) {
         val AUTO_ADVANCE = booleanPreferencesKey("auto_advance")
         val REGION = stringPreferencesKey("region")
         val SHOW_SEEK_BAR = booleanPreferencesKey("show_seek_bar")
+        val VOLUME_KEY_NAV = booleanPreferencesKey("volume_key_nav")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -36,13 +37,15 @@ class PreferencesStore(private val context: Context) {
             ?.let { name -> ContentRegion.entries.firstOrNull { it.name == name } }
             ?: ContentRegion.JP
         val showSeekBar = prefs[Keys.SHOW_SEEK_BAR] ?: true
+        val volumeKeyNav = prefs[Keys.VOLUME_KEY_NAV] ?: true
 
         AppPreferences(
             preferredQuality = quality,
             defaultPlaybackSpeed = speed,
             autoAdvanceNext = autoAdvance,
             region = region,
-            showSeekBarAlways = showSeekBar
+            showSeekBarAlways = showSeekBar,
+            volumeKeyNavigationEnabled = volumeKeyNav
         )
     }
 
@@ -64,5 +67,9 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setShowSeekBarAlways(enabled: Boolean) {
         context.dataStore.edit { it[Keys.SHOW_SEEK_BAR] = enabled }
+    }
+
+    suspend fun setVolumeKeyNavigationEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.VOLUME_KEY_NAV] = enabled }
     }
 }

@@ -1,5 +1,6 @@
 package com.shortsflow.app.data.extractor
 
+import com.shortsflow.app.data.auth.AuthCookieStore
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -10,7 +11,8 @@ import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import java.io.IOException
 
 class NewPipeDownloader(
-    private val client: OkHttpClient
+    private val client: OkHttpClient,
+    private val authCookieStore: AuthCookieStore
 ) : Downloader() {
 
     companion object {
@@ -55,8 +57,19 @@ class NewPipeDownloader(
             }
         }
 
-        if (!hasCookie && url.contains("youtube.com")) {
-            builder.header("Cookie", YOUTUBE_CONSENT_COOKIE)
+        if (url.contains("youtube.com")) {
+            val authCookie = authCookieStore.getCookieHeader()
+            if (!authCookie.isNullOrBlank()) {
+                builder.header("Cookie", "$authCookie; $YOUTUBE_CONSENT_COOKIE")
+                authCookieStore.buildAuthorizationHeader()?.let { authHeader ->
+                    builder.header("Authorization", authHeader)
+                    builder.header("X-Origin", AuthCookieStore.YOUTUBE_ORIGIN)
+                    builder.header("Origin", AuthCookieStore.YOUTUBE_ORIGIN)
+                    builder.header("X-Goog-AuthUser", "0")
+                }
+            } else if (!hasCookie) {
+                builder.header("Cookie", YOUTUBE_CONSENT_COOKIE)
+            }
         }
 
         client.newCall(builder.build()).execute().use { response ->

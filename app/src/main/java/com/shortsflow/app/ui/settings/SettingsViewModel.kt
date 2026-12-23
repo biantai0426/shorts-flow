@@ -3,6 +3,7 @@ package com.shortsflow.app.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.shortsflow.app.data.auth.AuthState
 import com.shortsflow.app.data.repository.ShortsRepository
 import com.shortsflow.app.domain.model.AppPreferences
 import com.shortsflow.app.domain.model.ContentRegion
@@ -15,6 +16,8 @@ import kotlinx.coroutines.launch
 class SettingsViewModel(
     private val repository: ShortsRepository
 ) : ViewModel() {
+
+    val authState: StateFlow<AuthState> = repository.authStateFlow
 
     val preferences: StateFlow<AppPreferences> = repository.preferencesFlow.stateIn(
         scope = viewModelScope,
@@ -40,6 +43,14 @@ class SettingsViewModel(
 
     fun setShowSeekBarAlways(enabled: Boolean) {
         viewModelScope.launch { repository.setShowSeekBarAlways(enabled) }
+    }
+
+    fun setVolumeKeyNavigationEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.setVolumeKeyNavigationEnabled(enabled) }
+    }
+
+    fun logoutGoogle() {
+        repository.logoutGoogle()
     }
 
     fun clearStreamCache() {

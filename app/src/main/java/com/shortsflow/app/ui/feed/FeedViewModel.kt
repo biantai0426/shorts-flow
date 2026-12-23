@@ -3,6 +3,7 @@ package com.shortsflow.app.ui.feed
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.shortsflow.app.data.auth.AuthState
 import com.shortsflow.app.data.extractor.ShortsExtractorService
 import com.shortsflow.app.data.repository.ShortsRepository
 import com.shortsflow.app.domain.model.AppPreferences
@@ -18,6 +19,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.schabi.newpipe.extractor.Page
 
 data class CommentsUiState(
@@ -41,6 +44,7 @@ data class FeedUiState(
     val loadingStreamIds: Set<String> = emptySet(),
     val streamErrors: Map<String, String> = emptyMap(),
     val selectedQualities: Map<String, VideoQualityOption> = emptyMap(),
+    val likedVideoIds: Set<String> = emptySet(),
     val currentSpeed: Float = 1.0f,
     val commentsState: CommentsUiState = CommentsUiState()
 )
@@ -51,6 +55,8 @@ class FeedViewModel(
 
     private val _uiState = MutableStateFlow(FeedUiState())
     val uiState: StateFlow<FeedUiState> = _uiState.asStateFlow()
+
+    val authState: StateFlow<AuthState> = repository.authStateFlow
 
     val preferences: StateFlow<AppPreferences> = repository.preferencesFlow.stateIn(
         scope = viewModelScope,
@@ -70,6 +76,7 @@ class FeedViewModel(
         initialValue = emptySet()
     )
 
+    private val prefetchSemaphore = Semaphore(3)
     private var continuationToken: String? = null
     private var pageCounter = 0
 
@@ -95,6 +102,17 @@ class FeedViewModel(
             return
         }
         loadInitialFeed(current.selectedTab)
+    }
+
+    fun onAuthChanged() {
+        _uiState.update {
+            it.copy(
+                resolvedStreams = emptyMap(),
+                streamErrors = emptyMap(),
+                likedVideoIds = emptySet()
+            )
+        }
+        loadInitialFeed(_uiState.value.selectedTab)
     }
 
     fun exitCustomQueue() {
@@ -130,7 +148,6 @@ class FeedViewModel(
             videos = listOf(seedVideo),
             startIndex = 0
         )
-        // Also pull related Shorts sequence after opening direct URL so user can keep swiping!
         viewModelScope.launch {
             val batch = runCatching {
                 repository.loadFeedBatch(
@@ -146,6 +163,7 @@ class FeedViewModel(
                     val appended = batch.items.filter { it.id !in existingIds }
                     state.copy(videos = state.videos + appended)
                 }
+                prefetchWindowAround(0)
             }
         }
     }
@@ -201,7 +219,7 @@ class FeedViewModel(
         if (state.isLoadingMore || state.isLoadingFeed) return
         if (state.videos.isEmpty()) return
         if (state.selectedTab == FeedTab.FOLLOWING && state.customQueueTitle == null) return
-        if (currentIndex < state.videos.size - 3) return
+        if (currentIndex < state.videos.size - 5) return
 
         val lastVideoId = state.videos.lastOrNull()?.id
         _uiState.update { it.copy(isLoadingMore = true) }
@@ -236,27 +254,49 @@ class FeedViewModel(
         val current = videos.getOrNull(index) ?: return
 
         resolveVideo(current, forceRefresh = false, recordHistory = true)
+        prefetchWindowAround(index)
+        loadMoreIfNeeded(index)
+    }
 
-        // Prefetch the next two Shorts so swiping feels instantaneous
-        videos.getOrNull(index + 1)?.let { next ->
-            if (!_uiState.value.resolvedStreams.containsKey(next.id)) {
-                viewModelScope.launch {
+    /**
+     * Aggressively resolves stream URLs for the next 5 Shorts (and previous 1) in parallel,
+     * and pre-downloads head bytes into Media3 SimpleCache for the next 3 Shorts.
+     */
+    private fun prefetchWindowAround(index: Int) {
+        val videos = _uiState.value.videos
+        val upcomingIndices = listOf(index + 1, index + 2, index + 3, index + 4, index + 5, index - 1)
+            .filter { it in videos.indices }
+
+        upcomingIndices.forEachIndexed { priority, targetIndex ->
+            val target = videos[targetIndex]
+            val shouldPreloadDiskBytes = priority < 3 // Pre-cache actual video+audio bytes for N+1, N+2, N+3
+            val cachedStream = _uiState.value.resolvedStreams[target.id]
+            if (cachedStream != null) {
+                if (shouldPreloadDiskBytes) {
+                    val quality = _uiState.value.selectedQualities[target.id]
+                        ?: ShortsExtractorService.selectPreferredQuality(
+                            cachedStream.qualities,
+                            preferences.value.preferredQuality
+                        )
+                    repository.preloadVideoHead(target.id, quality)
+                }
+                return@forEachIndexed
+            }
+
+            viewModelScope.launch {
+                prefetchSemaphore.withPermit {
+                    if (_uiState.value.resolvedStreams.containsKey(target.id)) return@withPermit
                     runCatching {
-                        val stream = repository.resolveStream(next.id)
-                        cacheResolvedStream(stream)
+                        repository.resolveStream(target.id)
+                    }.onSuccess { resolved ->
+                        val selected = cacheResolvedStream(resolved)
+                        if (shouldPreloadDiskBytes) {
+                            repository.preloadVideoHead(target.id, selected)
+                        }
                     }
                 }
             }
         }
-        videos.getOrNull(index + 2)?.let { next2 ->
-            if (!_uiState.value.resolvedStreams.containsKey(next2.id)) {
-                viewModelScope.launch {
-                    repository.prefetchStream(next2.id)
-                }
-            }
-        }
-
-        loadMoreIfNeeded(index)
     }
 
     fun retryVideo(video: ShortVideo) {
@@ -289,7 +329,6 @@ class FeedViewModel(
                 if (recordHistory) {
                     recordHistoryWithMetadata(video, resolved)
                 }
-                // Append related Shorts when queue is very short (e.g. direct URL)
                 if (_uiState.value.videos.size <= 2 && resolved.relatedShorts.isNotEmpty()) {
                     _uiState.update { cur ->
                         val ids = cur.videos.map { it.id }.toSet()
@@ -308,11 +347,13 @@ class FeedViewModel(
         }
     }
 
-    private fun cacheResolvedStream(resolved: ResolvedStream) {
+    private fun cacheResolvedStream(resolved: ResolvedStream): VideoQualityOption? {
         val preferred = preferences.value.preferredQuality
+        var chosen: VideoQualityOption? = null
         _uiState.update { state ->
             val selected = state.selectedQualities[resolved.videoId]
                 ?: ShortsExtractorService.selectPreferredQuality(resolved.qualities, preferred)
+            chosen = selected
             val updatedVideos = state.videos.map { item ->
                 if (item.id == resolved.videoId) {
                     item.copy(
@@ -343,6 +384,7 @@ class FeedViewModel(
                 }
             )
         }
+        return chosen
     }
 
     private fun recordHistoryWithMetadata(video: ShortVideo, resolved: ResolvedStream) {
@@ -364,6 +406,7 @@ class FeedViewModel(
         _uiState.update {
             it.copy(selectedQualities = it.selectedQualities + (videoId to option))
         }
+        repository.preloadVideoHead(videoId, option)
     }
 
     fun selectSpeed(speed: Float) {
@@ -373,6 +416,26 @@ class FeedViewModel(
     fun setAutoAdvance(enabled: Boolean) {
         viewModelScope.launch {
             repository.setAutoAdvanceNext(enabled)
+        }
+    }
+
+    fun toggleYouTubeLike(video: ShortVideo) {
+        if (!authState.value.isLoggedIn) return
+        val currentlyLiked = video.id in _uiState.value.likedVideoIds
+        val nextLiked = !currentlyLiked
+        _uiState.update { state ->
+            val updated = if (nextLiked) state.likedVideoIds + video.id else state.likedVideoIds - video.id
+            state.copy(likedVideoIds = updated)
+        }
+        viewModelScope.launch {
+            val ok = repository.syncLikeToYouTube(video.id, nextLiked)
+            if (!ok) {
+                // Revert optimistic state on failure
+                _uiState.update { state ->
+                    val reverted = if (currentlyLiked) state.likedVideoIds + video.id else state.likedVideoIds - video.id
+                    state.copy(likedVideoIds = reverted)
+                }
+            }
         }
     }
 
@@ -386,6 +449,9 @@ class FeedViewModel(
     fun ensureFavorite(video: ShortVideo) {
         viewModelScope.launch {
             repository.ensureFavorite(enrichVideo(video))
+        }
+        if (authState.value.isLoggedIn && video.id !in _uiState.value.likedVideoIds) {
+            toggleYouTubeLike(video)
         }
     }
 

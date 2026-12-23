@@ -22,6 +22,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -32,7 +33,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.shortsflow.app.ShortsFlowApp
+import com.shortsflow.app.VolumeNavDirection
 import com.shortsflow.app.player.ShortsPlayerController
+import com.shortsflow.app.ui.auth.GoogleLoginScreen
 import com.shortsflow.app.ui.channel.ChannelScreen
 import com.shortsflow.app.ui.channel.ChannelViewModel
 import com.shortsflow.app.ui.feed.FeedScreen
@@ -44,7 +47,9 @@ import com.shortsflow.app.ui.search.SearchViewModel
 import com.shortsflow.app.ui.settings.SettingsScreen
 import com.shortsflow.app.ui.settings.SettingsViewModel
 import com.shortsflow.app.ui.theme.ShortsCrimson
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 private enum class MainDestination(
     val label: String,
@@ -64,14 +69,17 @@ private data class ChannelRouteTarget(
 @Composable
 fun ShortsFlowRoot(
     incomingVideoIdFlow: StateFlow<String?>,
-    onConsumeIncomingVideoId: () -> Unit
+    onConsumeIncomingVideoId: () -> Unit,
+    volumeNavEvents: SharedFlow<VolumeNavDirection>,
+    onVolumeKeyInterceptChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as ShortsFlowApp
     val repository = app.repository
+    val scope = rememberCoroutineScope()
 
     val playerController = remember {
-        ShortsPlayerController(context.applicationContext, app.okHttpClient)
+        ShortsPlayerController(context.applicationContext, app.mediaCacheManager)
     }
 
     val feedViewModel: FeedViewModel = viewModel(factory = FeedViewModel.Factory(repository))
@@ -80,12 +88,22 @@ fun ShortsFlowRoot(
     val libraryViewModel: LibraryViewModel = viewModel(factory = LibraryViewModel.Factory(repository))
     val settingsViewModel: SettingsViewModel = viewModel(factory = SettingsViewModel.Factory(repository))
 
+    val preferences by feedViewModel.preferences.collectAsState()
+
     var selectedDestination by remember { mutableStateOf(MainDestination.FEED) }
     var activeChannel by remember { mutableStateOf<ChannelRouteTarget?>(null) }
+    var showGoogleLogin by remember { mutableStateOf(false) }
+    var isFeedModalOpen by remember { mutableStateOf(false) }
 
-    val isFeedVisible = selectedDestination == MainDestination.FEED && activeChannel == null
+    val isOverlayOpen = activeChannel != null || showGoogleLogin
+    val isFeedVisible = selectedDestination == MainDestination.FEED && !isOverlayOpen
 
-    // Handle Android lifecycle pause/resume cleanly
+    // Enable hardware volume button navigation ONLY when Feed is visible, no modal is open, and setting is ON
+    val shouldInterceptVolumeKeys = isFeedVisible && !isFeedModalOpen && preferences.volumeKeyNavigationEnabled
+    LaunchedEffect(shouldInterceptVolumeKeys) {
+        onVolumeKeyInterceptChanged(shouldInterceptVolumeKeys)
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, isFeedVisible) {
         val observer = LifecycleEventObserver { _, event ->
@@ -107,12 +125,12 @@ fun ShortsFlowRoot(
         }
     }
 
-    // Handle incoming YouTube Shorts links or Share intents
     val incomingVideoId by incomingVideoIdFlow.collectAsState()
     LaunchedEffect(incomingVideoId) {
         val id = incomingVideoId
         if (!id.isNullOrBlank()) {
             activeChannel = null
+            showGoogleLogin = false
             selectedDestination = MainDestination.FEED
             feedViewModel.openDirectVideoId(id)
             onConsumeIncomingVideoId()
@@ -122,7 +140,7 @@ fun ShortsFlowRoot(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            if (activeChannel == null) {
+            if (!isOverlayOpen) {
                 NavigationBar(
                     containerColor = Color(0xFF0E0E12),
                     contentColor = Color.White
@@ -157,65 +175,92 @@ fun ShortsFlowRoot(
                 .fillMaxSize()
                 .padding(bottom = innerPadding.calculateBottomPadding())
         ) {
-            val channelTarget = activeChannel
-            if (channelTarget != null) {
-                ChannelScreen(
-                    channelUrl = channelTarget.url,
-                    fallbackTitle = channelTarget.title,
-                    viewModel = channelViewModel,
-                    onBack = { activeChannel = null },
-                    onPlayShortsQueue = { title, videos, startIndex ->
-                        activeChannel = null
-                        selectedDestination = MainDestination.FEED
-                        feedViewModel.openCustomQueue(title, videos, startIndex)
-                    }
-                )
-            } else {
-                when (selectedDestination) {
-                    MainDestination.FEED -> {
-                        FeedScreen(
-                            viewModel = feedViewModel,
-                            playerController = playerController,
-                            isScreenVisible = isFeedVisible,
-                            onOpenChannel = { url, name ->
-                                playerController.pause()
-                                activeChannel = ChannelRouteTarget(url = url, title = name)
+            when {
+                showGoogleLogin -> {
+                    GoogleLoginScreen(
+                        onBack = { showGoogleLogin = false },
+                        onCookiesCaptured = { cookieHeader ->
+                            scope.launch {
+                                val ok = repository.completeGoogleLogin(cookieHeader)
+                                showGoogleLogin = false
+                                if (ok) {
+                                    feedViewModel.onAuthChanged()
+                                    selectedDestination = MainDestination.FEED
+                                }
                             }
-                        )
-                    }
+                        }
+                    )
+                }
 
-                    MainDestination.SEARCH -> {
-                        SearchScreen(
-                            viewModel = searchViewModel,
-                            onPlayShortsQueue = { title, videos, startIndex ->
-                                selectedDestination = MainDestination.FEED
-                                feedViewModel.openCustomQueue(title, videos, startIndex)
-                            },
-                            onPlayDirectVideoId = { videoId ->
-                                selectedDestination = MainDestination.FEED
-                                feedViewModel.openDirectVideoId(videoId)
-                            }
-                        )
-                    }
+                activeChannel != null -> {
+                    val channelTarget = activeChannel!!
+                    ChannelScreen(
+                        channelUrl = channelTarget.url,
+                        fallbackTitle = channelTarget.title,
+                        viewModel = channelViewModel,
+                        onBack = { activeChannel = null },
+                        onPlayShortsQueue = { title, videos, startIndex ->
+                            activeChannel = null
+                            selectedDestination = MainDestination.FEED
+                            feedViewModel.openCustomQueue(title, videos, startIndex)
+                        }
+                    )
+                }
 
-                    MainDestination.LIBRARY -> {
-                        LibraryScreen(
-                            viewModel = libraryViewModel,
-                            onPlayShortsQueue = { title, videos, startIndex ->
-                                selectedDestination = MainDestination.FEED
-                                feedViewModel.openCustomQueue(title, videos, startIndex)
-                            },
-                            onOpenChannel = { url, name ->
-                                activeChannel = ChannelRouteTarget(url = url, title = name)
-                            }
-                        )
-                    }
+                else -> {
+                    when (selectedDestination) {
+                        MainDestination.FEED -> {
+                            FeedScreen(
+                                viewModel = feedViewModel,
+                                playerController = playerController,
+                                isScreenVisible = isFeedVisible,
+                                volumeNavEvents = volumeNavEvents,
+                                onModalOpenChanged = { open -> isFeedModalOpen = open },
+                                onOpenChannel = { url, name ->
+                                    playerController.pause()
+                                    activeChannel = ChannelRouteTarget(url = url, title = name)
+                                }
+                            )
+                        }
 
-                    MainDestination.SETTINGS -> {
-                        SettingsScreen(
-                            viewModel = settingsViewModel,
-                            onRegionChanged = { feedViewModel.refreshFeed() }
-                        )
+                        MainDestination.SEARCH -> {
+                            SearchScreen(
+                                viewModel = searchViewModel,
+                                onPlayShortsQueue = { title, videos, startIndex ->
+                                    selectedDestination = MainDestination.FEED
+                                    feedViewModel.openCustomQueue(title, videos, startIndex)
+                                },
+                                onPlayDirectVideoId = { videoId ->
+                                    selectedDestination = MainDestination.FEED
+                                    feedViewModel.openDirectVideoId(videoId)
+                                }
+                            )
+                        }
+
+                        MainDestination.LIBRARY -> {
+                            LibraryScreen(
+                                viewModel = libraryViewModel,
+                                onPlayShortsQueue = { title, videos, startIndex ->
+                                    selectedDestination = MainDestination.FEED
+                                    feedViewModel.openCustomQueue(title, videos, startIndex)
+                                },
+                                onOpenChannel = { url, name ->
+                                    activeChannel = ChannelRouteTarget(url = url, title = name)
+                                }
+                            )
+                        }
+
+                        MainDestination.SETTINGS -> {
+                            SettingsScreen(
+                                viewModel = settingsViewModel,
+                                onOpenGoogleLogin = {
+                                    playerController.pause()
+                                    showGoogleLogin = true
+                                },
+                                onLoggedOut = { feedViewModel.onAuthChanged() },
+                                onRegionChanged = { feedViewModel.refreshFeed() }
+                            )
+                        }
                     }
                 }
             }

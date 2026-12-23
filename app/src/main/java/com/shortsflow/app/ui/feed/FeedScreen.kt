@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.shortsflow.app.VolumeNavDirection
 import com.shortsflow.app.domain.model.FeedTab
 import com.shortsflow.app.player.ShortsPlayerController
 import com.shortsflow.app.ui.components.CommentsBottomSheet
@@ -55,6 +56,7 @@ import com.shortsflow.app.ui.components.DirectUrlDialog
 import com.shortsflow.app.ui.components.QualitySpeedSheet
 import com.shortsflow.app.ui.components.ShortVideoPlayerPage
 import com.shortsflow.app.ui.theme.ShortsCrimson
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 
 @Composable
@@ -62,10 +64,13 @@ fun FeedScreen(
     viewModel: FeedViewModel,
     playerController: ShortsPlayerController,
     isScreenVisible: Boolean,
+    volumeNavEvents: SharedFlow<VolumeNavDirection>,
+    onModalOpenChanged: (Boolean) -> Unit,
     onOpenChannel: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val authState by viewModel.authState.collectAsState()
     val preferences by viewModel.preferences.collectAsState()
     val favoriteIds by viewModel.favoriteIds.collectAsState()
     val subscribedUrls by viewModel.subscribedUrls.collectAsState()
@@ -74,6 +79,11 @@ fun FeedScreen(
 
     var showUrlDialog by remember { mutableStateOf(false) }
     var controlsSheetVideoId by remember { mutableStateOf<String?>(null) }
+
+    val hasAnyModal = showUrlDialog || controlsSheetVideoId != null || uiState.commentsState.videoId != null
+    LaunchedEffect(hasAnyModal) {
+        onModalOpenChanged(hasAnyModal)
+    }
 
     LaunchedEffect(isScreenVisible) {
         if (isScreenVisible) {
@@ -121,7 +131,21 @@ fun FeedScreen(
                         pageCount = { uiState.videos.size }
                     )
 
-                    // Wire auto-advance callback to scroll smoothly to next Short
+                    // Handle Volume Up (previous) / Volume Down (next) hardware button events
+                    LaunchedEffect(pagerState, uiState.videos.size, isScreenVisible) {
+                        if (!isScreenVisible) return@LaunchedEffect
+                        volumeNavEvents.collect { direction ->
+                            val target = when (direction) {
+                                VolumeNavDirection.PREVIOUS -> (pagerState.currentPage - 1).coerceAtLeast(0)
+                                VolumeNavDirection.NEXT -> (pagerState.currentPage + 1).coerceAtMost((uiState.videos.size - 1).coerceAtLeast(0))
+                            }
+                            if (target != pagerState.currentPage) {
+                                pagerState.animateScrollToPage(target)
+                            }
+                        }
+                    }
+
+                    // Wire auto-advance callback
                     DisposableEffect(pagerState, uiState.videos.size) {
                         playerController.onVideoEnded = {
                             val nextPage = pagerState.currentPage + 1
@@ -136,12 +160,12 @@ fun FeedScreen(
                         }
                     }
 
-                    // Notify ViewModel whenever user swipes to a new page
-                    LaunchedEffect(pagerState.settledPage, uiState.videos.size) {
-                        viewModel.onPageChanged(pagerState.settledPage)
+                    // Trigger prefetch & stream resolution IMMEDIATELY on currentPage change (not waiting for settledPage!)
+                    LaunchedEffect(pagerState.currentPage, uiState.videos.size) {
+                        viewModel.onPageChanged(pagerState.currentPage)
                     }
 
-                    // Play active video whenever resolved stream, quality, speed, or visibility changes
+                    // Activate current Short immediately
                     val activeVideo = uiState.videos.getOrNull(pagerState.currentPage)
                     val activeResolved = activeVideo?.let { uiState.resolvedStreams[it.id] }
                     val activeQuality = activeVideo?.let { uiState.selectedQualities[it.id] }
@@ -170,6 +194,50 @@ fun FeedScreen(
                         }
                     }
 
+                    // Pre-warm NEXT (N+1) and PREVIOUS (N-1) ExoPlayer slots in the 3-slot pool
+                    // so first frames are already decoded in RAM before the user swipes!
+                    val nextVideo = uiState.videos.getOrNull(pagerState.currentPage + 1)
+                    val nextResolved = nextVideo?.let { uiState.resolvedStreams[it.id] }
+                    val nextQuality = nextVideo?.let { uiState.selectedQualities[it.id] }
+
+                    LaunchedEffect(
+                        nextVideo?.id,
+                        nextResolved?.videoId,
+                        nextQuality?.videoUrl,
+                        isScreenVisible
+                    ) {
+                        if (isScreenVisible && nextVideo != null && nextResolved != null) {
+                            playerController.prewarm(
+                                videoId = nextVideo.id,
+                                quality = nextQuality,
+                                hlsUrl = nextResolved.hlsUrl,
+                                autoAdvance = preferences.autoAdvanceNext,
+                                speed = uiState.currentSpeed
+                            )
+                        }
+                    }
+
+                    val prevVideo = uiState.videos.getOrNull(pagerState.currentPage - 1)
+                    val prevResolved = prevVideo?.let { uiState.resolvedStreams[it.id] }
+                    val prevQuality = prevVideo?.let { uiState.selectedQualities[it.id] }
+
+                    LaunchedEffect(
+                        prevVideo?.id,
+                        prevResolved?.videoId,
+                        prevQuality?.videoUrl,
+                        isScreenVisible
+                    ) {
+                        if (isScreenVisible && prevVideo != null && prevResolved != null) {
+                            playerController.prewarm(
+                                videoId = prevVideo.id,
+                                quality = prevQuality,
+                                hlsUrl = prevResolved.hlsUrl,
+                                autoAdvance = preferences.autoAdvanceNext,
+                                speed = uiState.currentSpeed
+                            )
+                        }
+                    }
+
                     VerticalPager(
                         state = pagerState,
                         beyondViewportPageCount = 1,
@@ -179,6 +247,7 @@ fun FeedScreen(
                         val resolved = uiState.resolvedStreams[video.id]
                         val selectedQuality = uiState.selectedQualities[video.id]
                         val isActive = isScreenVisible && pagerState.currentPage == pageIndex
+                        val isAdjacent = isScreenVisible && kotlin.math.abs(pagerState.currentPage - pageIndex) <= 1
                         val effectiveUploaderUrl = resolved?.uploaderUrl?.ifBlank { video.uploaderUrl } ?: video.uploaderUrl
 
                         ShortVideoPlayerPage(
@@ -186,14 +255,18 @@ fun FeedScreen(
                             resolvedStream = resolved,
                             selectedQuality = selectedQuality,
                             isActive = isActive,
+                            isPrewarmedVisible = isAdjacent,
                             isLoadingStream = video.id in uiState.loadingStreamIds,
                             streamError = uiState.streamErrors[video.id],
                             isFavorite = video.id in favoriteIds,
+                            isLoggedIn = authState.isLoggedIn,
+                            isYouTubeLiked = video.id in uiState.likedVideoIds,
                             isSubscribed = effectiveUploaderUrl.isNotBlank() && effectiveUploaderUrl in subscribedUrls,
                             showSeekBar = preferences.showSeekBarAlways,
                             playerController = playerController,
                             playerState = playerState,
                             onRetry = { viewModel.retryVideo(video) },
+                            onToggleYouTubeLike = { viewModel.toggleYouTubeLike(video) },
                             onToggleFavorite = { viewModel.toggleFavorite(video) },
                             onDoubleTapFavorite = { viewModel.ensureFavorite(video) },
                             onToggleSubscribe = { viewModel.toggleSubscribe(video) },
@@ -206,7 +279,7 @@ fun FeedScreen(
             }
         }
 
-        // Top floating bar: Feed tabs OR custom queue header + Direct URL button
+        // Top floating bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -302,7 +375,6 @@ fun FeedScreen(
         }
     }
 
-    // Direct URL dialog
     if (showUrlDialog) {
         DirectUrlDialog(
             onDismiss = { showUrlDialog = false },
@@ -310,7 +382,6 @@ fun FeedScreen(
         )
     }
 
-    // Comments modal bottom sheet
     val commentsState = uiState.commentsState
     if (commentsState.videoId != null) {
         CommentsBottomSheet(
@@ -323,7 +394,6 @@ fun FeedScreen(
         )
     }
 
-    // Quality & playback controls sheet
     val sheetVideoId = controlsSheetVideoId
     if (sheetVideoId != null) {
         val resolved = uiState.resolvedStreams[sheetVideoId]
@@ -375,7 +445,7 @@ private fun EmptyFeedState(
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Shorts 再生中やチャンネル画面から「フォロー」すると、最新 Shorts がここに並びます。",
+                text = "チャンネルをフォローするか、設定から Google ログインすると登録チャンネルの最新 Shorts が表示されます。",
                 style = MaterialTheme.typography.bodySmall,
                 color = Color.White.copy(alpha = 0.7f),
                 textAlign = TextAlign.Center

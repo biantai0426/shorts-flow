@@ -1,5 +1,7 @@
 package com.shortsflow.app.data.repository
 
+import com.shortsflow.app.data.auth.AuthCookieStore
+import com.shortsflow.app.data.auth.AuthState
 import com.shortsflow.app.data.extractor.ChannelShortsResult
 import com.shortsflow.app.data.extractor.CommentsPageResult
 import com.shortsflow.app.data.extractor.InnerTubeClient
@@ -16,12 +18,15 @@ import com.shortsflow.app.domain.model.FeedTab
 import com.shortsflow.app.domain.model.PreferredQuality
 import com.shortsflow.app.domain.model.ResolvedStream
 import com.shortsflow.app.domain.model.ShortVideo
+import com.shortsflow.app.domain.model.VideoQualityOption
+import com.shortsflow.app.player.MediaCacheManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -38,7 +43,9 @@ class ShortsRepository(
     private val innerTubeClient: InnerTubeClient,
     private val extractorService: ShortsExtractorService,
     private val database: ShortsDatabase,
-    private val preferencesStore: PreferencesStore
+    private val preferencesStore: PreferencesStore,
+    private val authCookieStore: AuthCookieStore,
+    private val mediaCacheManager: MediaCacheManager
 ) {
     private data class CachedStream(
         val stream: ResolvedStream,
@@ -47,8 +54,9 @@ class ShortsRepository(
 
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
     private val inflightResolves = ConcurrentHashMap<String, CompletableDeferred<ResolvedStream>>()
-    private val streamTtlMs = 45L * 60L * 1000L // 45 minutes
+    private val streamTtlMs = 45L * 60L * 1000L
 
+    val authStateFlow: StateFlow<AuthState> = authCookieStore.authState
     val preferencesFlow: Flow<AppPreferences> = preferencesStore.preferencesFlow
 
     val favoritesFlow: Flow<List<ShortVideo>> =
@@ -71,10 +79,42 @@ class ShortsRepository(
 
     suspend fun currentRegion(): ContentRegion = preferencesFlow.first().region
 
-    /**
-     * Loads a batch of Shorts for the given FeedTab with multi-tier fallback
-     * so the user always gets fresh playable vertical videos.
-     */
+    suspend fun completeGoogleLogin(cookieHeader: String): Boolean = withContext(Dispatchers.IO) {
+        val saved = authCookieStore.saveCookies(cookieHeader)
+        if (!saved) return@withContext false
+
+        val region = currentRegion()
+        runCatching { innerTubeClient.fetchAccountProfile(region) }
+            .getOrNull()
+            ?.let { profile ->
+                authCookieStore.updateAccountProfile(
+                    name = profile.name,
+                    handle = profile.handle,
+                    avatarUrl = profile.avatarUrl
+                )
+            }
+
+        streamCache.clear()
+        true
+    }
+
+    fun logoutGoogle() {
+        authCookieStore.logout()
+        streamCache.clear()
+        mediaCacheManager.cancelAllPreloads()
+    }
+
+    suspend fun syncLikeToYouTube(videoId: String, liked: Boolean): Boolean {
+        if (!authCookieStore.isLoggedIn) return false
+        return runCatching {
+            innerTubeClient.setVideoLiked(videoId, liked, currentRegion())
+        }.getOrDefault(false)
+    }
+
+    fun preloadVideoHead(videoId: String, quality: VideoQualityOption?) {
+        mediaCacheManager.preloadQuality(videoId, quality)
+    }
+
     suspend fun loadFeedBatch(
         tab: FeedTab,
         continuation: String? = null,
@@ -95,7 +135,7 @@ class ShortsRepository(
         seedVideoId: String?,
         pageIndex: Int
     ): FeedBatch {
-        // Tier 1: InnerTube reel_watch_sequence (native Shorts infinite recommendation sequence)
+        // When logged in, YouTube's reel_watch_sequence and FEwhat_to_watch return personalized Shorts!
         val reelResult = runCatching {
             innerTubeClient.fetchReelWatchSequence(
                 seedVideoId = seedVideoId,
@@ -108,17 +148,15 @@ class ShortsRepository(
             return FeedBatch(items = reelResult.items, continuation = reelResult.continuation)
         }
 
-        // Tier 2: Browse YouTube home Shorts shelves (FEwhat_to_watch)
         if (pageIndex == 0) {
             val browseItems = runCatching {
                 innerTubeClient.browseShorts("FEwhat_to_watch", region)
             }.getOrDefault(emptyList())
             if (browseItems.isNotEmpty()) {
-                return FeedBatch(items = browseItems.shuffled(), continuation = null)
+                return FeedBatch(items = browseItems, continuation = null)
             }
         }
 
-        // Tier 3: Region-aware rotating Shorts discovery queries
         val discoveryQueries = if (region == ContentRegion.JP) {
             listOf("おすすめ #shorts", "バズった #shorts", "面白い #shorts", "雑学 #shorts", "料理 #shorts", "猫 #shorts")
         } else {
@@ -152,33 +190,39 @@ class ShortsRepository(
     }
 
     private suspend fun loadFollowingFeed(region: ContentRegion): FeedBatch {
-        val channels = database.subscribedChannelDao().getAllNow()
-        if (channels.isEmpty()) {
-            return FeedBatch(items = emptyList(), continuation = null)
-        }
-        val lists = coroutineScope {
-            channels.take(8).map { channel ->
-                async(Dispatchers.IO) {
-                    runCatching {
-                        extractorService.fetchChannelShorts(channel.channelUrl, region).profile.shorts
-                    }.getOrDefault(emptyList())
-                }
-            }.awaitAll()
+        val merged = LinkedHashMap<String, ShortVideo>()
+
+        // 1) If signed into Google/YouTube, fetch real YouTube Subscriptions Shorts feed first!
+        if (authCookieStore.isLoggedIn) {
+            val ytSubsShorts = runCatching {
+                innerTubeClient.fetchSubscriptionsShorts(region)
+            }.getOrDefault(emptyList())
+            ytSubsShorts.forEach { merged.putIfAbsent(it.id, it) }
         }
 
-        // Interleave Shorts across followed channels so every creator gets airtime
-        val interleaved = mutableListOf<ShortVideo>()
-        val maxLen = lists.maxOfOrNull { it.size } ?: 0
-        val seen = HashSet<String>()
-        for (i in 0 until maxLen) {
-            for (channelShorts in lists) {
-                val item = channelShorts.getOrNull(i) ?: continue
-                if (seen.add(item.id)) {
-                    interleaved.add(item)
+        // 2) Also include locally followed channels from Room DB
+        val channels = database.subscribedChannelDao().getAllNow()
+        if (channels.isNotEmpty()) {
+            val lists = coroutineScope {
+                channels.take(8).map { channel ->
+                    async(Dispatchers.IO) {
+                        runCatching {
+                            extractorService.fetchChannelShorts(channel.channelUrl, region).profile.shorts
+                        }.getOrDefault(emptyList())
+                    }
+                }.awaitAll()
+            }
+
+            val maxLen = lists.maxOfOrNull { it.size } ?: 0
+            for (i in 0 until maxLen) {
+                for (channelShorts in lists) {
+                    val item = channelShorts.getOrNull(i) ?: continue
+                    merged.putIfAbsent(item.id, item)
                 }
             }
         }
-        return FeedBatch(items = interleaved, continuation = null)
+
+        return FeedBatch(items = merged.values.toList(), continuation = null)
     }
 
     suspend fun searchShorts(query: String): List<ShortVideo> = withContext(Dispatchers.IO) {
@@ -241,10 +285,6 @@ class ShortsRepository(
         } finally {
             inflightResolves.remove(videoId, deferred)
         }
-    }
-
-    suspend fun prefetchStream(videoId: String) {
-        runCatching { resolveStream(videoId) }
     }
 
     suspend fun fetchComments(videoId: String): CommentsPageResult {
@@ -336,7 +376,7 @@ class ShortsRepository(
     ): Boolean {
         if (channelUrl.isBlank()) return false
         val dao = database.subscribedChannelDao()
-        return if (dao.isSubscribed(channelUrl)) {
+        val nowSubscribed = if (dao.isSubscribed(channelUrl)) {
             dao.deleteByUrl(channelUrl)
             false
         } else {
@@ -350,6 +390,13 @@ class ShortsRepository(
             )
             true
         }
+        // Best-effort sync to YouTube account when signed in
+        if (authCookieStore.isLoggedIn) {
+            runCatching {
+                innerTubeClient.setChannelSubscribed(channelUrl, nowSubscribed, currentRegion())
+            }
+        }
+        return nowSubscribed
     }
 
     suspend fun removeFavorite(videoId: String) = database.favoriteShortDao().deleteById(videoId)
@@ -358,7 +405,11 @@ class ShortsRepository(
     suspend fun clearFavorites() = database.favoriteShortDao().clearAll()
     suspend fun deleteSearchHistory(query: String) = database.searchHistoryDao().delete(query)
     suspend fun clearSearchHistory() = database.searchHistoryDao().clearAll()
-    fun clearStreamCache() = streamCache.clear()
+
+    fun clearStreamCache() {
+        streamCache.clear()
+        mediaCacheManager.clearDiskCache()
+    }
 
     suspend fun setPreferredQuality(quality: PreferredQuality) = preferencesStore.setPreferredQuality(quality)
     suspend fun setDefaultSpeed(speed: Float) = preferencesStore.setDefaultSpeed(speed)
@@ -368,4 +419,5 @@ class ShortsRepository(
         streamCache.clear()
     }
     suspend fun setShowSeekBarAlways(enabled: Boolean) = preferencesStore.setShowSeekBarAlways(enabled)
+    suspend fun setVolumeKeyNavigationEnabled(enabled: Boolean) = preferencesStore.setVolumeKeyNavigationEnabled(enabled)
 }

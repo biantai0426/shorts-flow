@@ -1,5 +1,6 @@
 package com.shortsflow.app.ui.settings
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -10,13 +11,23 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
@@ -32,8 +43,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.shortsflow.app.BuildConfig
 import com.shortsflow.app.domain.model.ContentRegion
 import com.shortsflow.app.domain.model.PreferredQuality
@@ -45,9 +61,12 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
+    onOpenGoogleLogin: () -> Unit,
+    onLoggedOut: () -> Unit,
     onRegionChanged: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val authState by viewModel.authState.collectAsState()
     val prefs by viewModel.preferences.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -66,9 +85,109 @@ fun SettingsScreen(
             style = MaterialTheme.typography.titleLarge
         )
 
-        // Playback section
-        SettingsCard(title = "再生設定") {
+        // Google / YouTube Account section
+        SettingsCard(title = "Google / YouTube アカウント") {
+            if (authState.isLoggedIn) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (authState.accountAvatarUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = authState.accountAvatarUrl,
+                                contentDescription = authState.accountName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF282834))
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountCircle,
+                                contentDescription = null,
+                                tint = ShortsCrimson,
+                                modifier = Modifier.size(48.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = authState.accountName.ifBlank { "ログイン済み" },
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (authState.accountHandle.isNotBlank()) {
+                                Text(
+                                    text = authState.accountHandle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "パーソナライズおすすめ・登録チャンネル・高評価が有効",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF64D2FF)
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.logoutGoogle()
+                            onLoggedOut()
+                            scope.launch { snackbarHostState.showSnackbar("ログアウトしました") }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Logout,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("ログアウト")
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Google / YouTube アカウントでログインすると、自分の好みに最適化されたおすすめ Shorts・登録チャンネル・高評価同期が利用できます。（非公式方式のためサブアカウント推奨）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onOpenGoogleLogin,
+                        colors = ButtonDefaults.buttonColors(containerColor = ShortsCrimson),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Login,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Google / YouTube にログイン")
+                    }
+                }
+            }
+        }
+
+        // Playback & Controls section
+        SettingsCard(title = "再生・操作設定") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SettingsSwitchRow(
+                    title = "音量ボタンで前後の動画に移動",
+                    subtitle = "短押し：音量上＝前の動画 / 音量下＝次の動画、長押し：通常の音量調整",
+                    checked = prefs.volumeKeyNavigationEnabled,
+                    onCheckedChange = { viewModel.setVolumeKeyNavigationEnabled(it) }
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
                 Text(
                     text = "優先画質",
                     style = MaterialTheme.typography.labelLarge
@@ -170,11 +289,11 @@ fun SettingsScreen(
                 OutlinedButton(
                     onClick = {
                         viewModel.clearStreamCache()
-                        scope.launch { snackbarHostState.showSnackbar("ストリームキャッシュを削除しました") }
+                        scope.launch { snackbarHostState.showSnackbar("動画・ストリームキャッシュを削除しました") }
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("ストリームキャッシュをクリア")
+                    Text("動画・ストリームキャッシュをクリア (最大 200MB)")
                 }
 
                 OutlinedButton(
@@ -197,7 +316,7 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
-                    text = "YouTube Shorts 向けのオープンソース非公式 Android ネイティブクライアントです。Google アカウント不要で、NewPipeExtractor と Media3 ExoPlayer を利用して広告なし再生・シーク・倍速・ローカル保存に対応しています。",
+                    text = "YouTube Shorts 向けのオープンソース非公式 Android ネイティブクライアントです。3スロット ExoPlayer プールと先頭チャンクキャッシュにより高速な縦スワイプ再生を実現しています。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
