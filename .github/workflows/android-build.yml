@@ -43,10 +43,12 @@ jobs:
             echo "KEYSTORE_BASE64 secret not configured; falling back to ephemeral debug keystore."
           fi
 
-      - name: Run unit tests
-        run: ./gradlew testDebugUnitTest --stacktrace
+      - name: Run unit tests & verify recovery CLI
+        run: ./gradlew :vault-crypto:test :recovery-cli:compileKotlin testDebugUnitTest --stacktrace
 
       - name: Build Debug APK
+        env:
+          RECOVERY_MASTER_PUBLIC_KEY_B64: ${{ secrets.RECOVERY_MASTER_PUBLIC_KEY_B64 }}
         run: ./gradlew assembleDebug --stacktrace
 
       - name: Build Release APK
@@ -54,6 +56,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          RECOVERY_MASTER_PUBLIC_KEY_B64: ${{ secrets.RECOVERY_MASTER_PUBLIC_KEY_B64 }}
         run: ./gradlew assembleRelease --stacktrace
 
       - name: Upload Debug APK artifact

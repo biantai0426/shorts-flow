@@ -250,6 +250,27 @@ fun SettingsScreen(
             }
         }
 
+        // Monitoring Camera safety toggles
+        SettingsCard(title = "見守りカメラ設定") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SettingsSwitchRow(
+                    title = "外カメのフラッシュ（LED）点灯を許可",
+                    subtitle = "OFFにすると誤操作やリモコン操作でも背面LEDフラッシュが点灯しません",
+                    checked = prefs.cameraFlashAllowed,
+                    onCheckedChange = { viewModel.setCameraFlashAllowed(it) }
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+                SettingsSwitchRow(
+                    title = "録画一覧の生体認証 / 端末ロック",
+                    subtitle = "暗号化録画（.sfenc）一覧を開く際に指紋・顔認証または端末PINを要求します",
+                    checked = prefs.vaultBiometricLockEnabled,
+                    onCheckedChange = { viewModel.setVaultBiometricLockEnabled(it) }
+                )
+            }
+        }
+
         // Content region
         SettingsCard(title = "コンテンツ地域") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

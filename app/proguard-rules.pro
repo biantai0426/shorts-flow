@@ -60,3 +60,21 @@
 -dontwarn java.lang.invoke.**
 -dontwarn sun.misc.Unsafe
 -keep class androidx.media3.** { *; }
+
+## WebRTC (native JNI callbacks)
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+
+## Bouncy Castle 1.87 (Argon2id, XChaCha20-Poly1305, X25519, ML-KEM-768)
+-keep class org.bouncycastle.crypto.** { *; }
+-keep class org.bouncycastle.pqc.** { *; }
+-dontwarn org.bouncycastle.**
+-dontwarn javax.naming.**
+-dontwarn java.lang.management.**
+
+## Java-WebSocket, ZXing, and Biometric
+-keep class org.java_websocket.** { *; }
+-dontwarn org.java_websocket.**
+-dontwarn org.slf4j.**
+-dontwarn com.google.zxing.**
+-keep class androidx.biometric.** { *; }

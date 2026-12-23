@@ -1,6 +1,8 @@
 package com.shortsflow.app
 
 import android.app.Application
+import com.shortsflow.app.camera.MonitoringCameraController
+import com.shortsflow.app.camera.VaultRepository
 import com.shortsflow.app.data.auth.AuthCookieStore
 import com.shortsflow.app.data.extractor.InnerTubeClient
 import com.shortsflow.app.data.extractor.NewPipeDownloader
@@ -24,6 +26,12 @@ class ShortsFlowApp : Application() {
         private set
 
     lateinit var repository: ShortsRepository
+        private set
+
+    lateinit var vaultRepository: VaultRepository
+        private set
+
+    lateinit var cameraController: MonitoringCameraController
         private set
 
     override fun onCreate() {
@@ -53,5 +61,8 @@ class ShortsFlowApp : Application() {
             authCookieStore = authCookieStore,
             mediaCacheManager = mediaCacheManager
         )
+
+        vaultRepository = VaultRepository(this)
+        cameraController = MonitoringCameraController(this, vaultRepository)
     }
 }

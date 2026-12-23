@@ -13,8 +13,17 @@ android {
         applicationId = "com.shortsflow.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
+
+        val recoveryPubKeyB64 = (project.findProperty("RECOVERY_MASTER_PUBLIC_KEY_B64") as? String)
+            ?: System.getenv("RECOVERY_MASTER_PUBLIC_KEY_B64")
+            ?: ""
+        buildConfigField(
+            "String",
+            "RECOVERY_MASTER_PUBLIC_KEY_B64",
+            "\"${recoveryPubKeyB64.trim()}\""
+        )
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -68,6 +77,9 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "/META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+            excludes += "/META-INF/INDEX.LIST"
+            excludes += "/META-INF/BCKEY.*"
         }
     }
 }
@@ -81,11 +93,14 @@ kotlin {
 dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
 
+    implementation(project(":vault-crypto"))
+
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.runtime-compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.biometric)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)
@@ -111,6 +126,11 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.newpipe.extractor)
 
+    implementation(libs.stream.webrtc.android)
+    implementation(libs.java.websocket)
+    implementation(libs.zxing.core)
+
     testImplementation(libs.junit)
+    testImplementation("org.json:json:20240303")
     debugImplementation(libs.androidx.ui.tooling)
 }

@@ -420,4 +420,9 @@ class ShortsRepository(
     }
     suspend fun setShowSeekBarAlways(enabled: Boolean) = preferencesStore.setShowSeekBarAlways(enabled)
     suspend fun setVolumeKeyNavigationEnabled(enabled: Boolean) = preferencesStore.setVolumeKeyNavigationEnabled(enabled)
+    suspend fun setCameraFlashAllowed(enabled: Boolean) = preferencesStore.setCameraFlashAllowed(enabled)
+    suspend fun setCameraTypoCheckEnabled(enabled: Boolean) = preferencesStore.setCameraTypoCheckEnabled(enabled)
+    suspend fun setCameraPassphraseVerifier(token: String) = preferencesStore.setCameraPassphraseVerifier(token)
+    suspend fun setVaultBiometricLockEnabled(enabled: Boolean) = preferencesStore.setVaultBiometricLockEnabled(enabled)
+    suspend fun setLastCameraAddress(address: String) = preferencesStore.setLastCameraAddress(address)
 }

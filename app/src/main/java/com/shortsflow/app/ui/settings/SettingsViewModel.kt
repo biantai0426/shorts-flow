@@ -49,6 +49,14 @@ class SettingsViewModel(
         viewModelScope.launch { repository.setVolumeKeyNavigationEnabled(enabled) }
     }
 
+    fun setCameraFlashAllowed(enabled: Boolean) {
+        viewModelScope.launch { repository.setCameraFlashAllowed(enabled) }
+    }
+
+    fun setVaultBiometricLockEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.setVaultBiometricLockEnabled(enabled) }
+    }
+
     fun logoutGoogle() {
         repository.logoutGoogle()
     }

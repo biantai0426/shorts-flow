@@ -25,6 +25,11 @@ class PreferencesStore(private val context: Context) {
         val REGION = stringPreferencesKey("region")
         val SHOW_SEEK_BAR = booleanPreferencesKey("show_seek_bar")
         val VOLUME_KEY_NAV = booleanPreferencesKey("volume_key_nav")
+        val CAMERA_FLASH_ALLOWED = booleanPreferencesKey("camera_flash_allowed")
+        val CAMERA_TYPO_CHECK = booleanPreferencesKey("camera_typo_check")
+        val CAMERA_PASSPHRASE_VERIFIER = stringPreferencesKey("camera_passphrase_verifier")
+        val VAULT_BIOMETRIC_LOCK = booleanPreferencesKey("vault_biometric_lock")
+        val LAST_CAMERA_ADDRESS = stringPreferencesKey("last_camera_address")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -38,6 +43,11 @@ class PreferencesStore(private val context: Context) {
             ?: ContentRegion.JP
         val showSeekBar = prefs[Keys.SHOW_SEEK_BAR] ?: true
         val volumeKeyNav = prefs[Keys.VOLUME_KEY_NAV] ?: true
+        val cameraFlashAllowed = prefs[Keys.CAMERA_FLASH_ALLOWED] ?: true
+        val cameraTypoCheck = prefs[Keys.CAMERA_TYPO_CHECK] ?: true
+        val cameraVerifier = prefs[Keys.CAMERA_PASSPHRASE_VERIFIER] ?: ""
+        val vaultBiometric = prefs[Keys.VAULT_BIOMETRIC_LOCK] ?: true
+        val lastCameraAddr = prefs[Keys.LAST_CAMERA_ADDRESS] ?: ""
 
         AppPreferences(
             preferredQuality = quality,
@@ -45,7 +55,12 @@ class PreferencesStore(private val context: Context) {
             autoAdvanceNext = autoAdvance,
             region = region,
             showSeekBarAlways = showSeekBar,
-            volumeKeyNavigationEnabled = volumeKeyNav
+            volumeKeyNavigationEnabled = volumeKeyNav,
+            cameraFlashAllowed = cameraFlashAllowed,
+            cameraTypoCheckEnabled = cameraTypoCheck,
+            cameraPassphraseVerifier = cameraVerifier,
+            vaultBiometricLockEnabled = vaultBiometric,
+            lastCameraAddress = lastCameraAddr
         )
     }
 
@@ -71,5 +86,28 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setVolumeKeyNavigationEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.VOLUME_KEY_NAV] = enabled }
+    }
+
+    suspend fun setCameraFlashAllowed(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.CAMERA_FLASH_ALLOWED] = enabled }
+    }
+
+    suspend fun setCameraTypoCheckEnabled(enabled: Boolean) {
+        context.dataStore.edit {
+            it[Keys.CAMERA_TYPO_CHECK] = enabled
+            if (!enabled) it[Keys.CAMERA_PASSPHRASE_VERIFIER] = ""
+        }
+    }
+
+    suspend fun setCameraPassphraseVerifier(token: String) {
+        context.dataStore.edit { it[Keys.CAMERA_PASSPHRASE_VERIFIER] = token }
+    }
+
+    suspend fun setVaultBiometricLockEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.VAULT_BIOMETRIC_LOCK] = enabled }
+    }
+
+    suspend fun setLastCameraAddress(address: String) {
+        context.dataStore.edit { it[Keys.LAST_CAMERA_ADDRESS] = address }
     }
 }

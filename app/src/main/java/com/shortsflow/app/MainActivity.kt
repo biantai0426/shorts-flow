@@ -5,10 +5,10 @@ import android.graphics.Color
 import android.media.AudioManager
 import android.os.Bundle
 import android.view.KeyEvent
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.fragment.app.FragmentActivity
 import com.shortsflow.app.data.extractor.YouTubeUrlParser
 import com.shortsflow.app.ui.ShortsFlowRoot
 import com.shortsflow.app.ui.theme.ShortsFlowTheme
@@ -20,7 +20,7 @@ enum class VolumeNavDirection {
     NEXT
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val incomingVideoIdFlow = MutableStateFlow<String?>(null)
     private val volumeNavEvents = MutableSharedFlow<VolumeNavDirection>(extraBufferCapacity = 4)

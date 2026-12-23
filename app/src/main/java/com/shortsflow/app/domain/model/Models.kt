@@ -99,5 +99,10 @@ data class AppPreferences(
     val autoAdvanceNext: Boolean = false,
     val region: ContentRegion = ContentRegion.JP,
     val showSeekBarAlways: Boolean = true,
-    val volumeKeyNavigationEnabled: Boolean = true
+    val volumeKeyNavigationEnabled: Boolean = true,
+    val cameraFlashAllowed: Boolean = true,
+    val cameraTypoCheckEnabled: Boolean = true,
+    val cameraPassphraseVerifier: String = "",
+    val vaultBiometricLockEnabled: Boolean = true,
+    val lastCameraAddress: String = ""
 )

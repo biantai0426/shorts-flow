@@ -23,3 +23,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "ShortsFlow"
 include(":app")
+include(":vault-crypto")
+include(":recovery-cli")
