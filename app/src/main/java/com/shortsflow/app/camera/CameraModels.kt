@@ -16,10 +16,10 @@ enum class CameraQuality(
     val height: Int,
     val bitrateBps: Int
 ) {
-    P360("360p", 640, 360, 750_000),
-    P480("480p", 854, 480, 1_300_000),
-    P720("720p", 1280, 720, 2_500_000),
-    P1080("1080p", 1920, 1080, 4_500_000);
+    P360("360p", 640, 360, 2_000_000),
+    P480("480p", 854, 480, 4_000_000),
+    P720("720p", 1280, 720, 8_000_000),
+    P1080("1080p", 1920, 1080, 14_000_000);
 
     companion object {
         fun fromNameOrDefault(name: String?): CameraQuality =

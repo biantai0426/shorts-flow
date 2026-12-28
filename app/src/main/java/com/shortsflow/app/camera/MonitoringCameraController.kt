@@ -384,6 +384,17 @@ class MonitoringCameraController(
     }
 
     fun setFrontCamera(front: Boolean) {
+        if (_uiState.value.cameraStatus.isRecording) {
+            _uiState.update { state ->
+                state.copy(
+                    cameraStatus = state.cameraStatus.copy(
+                        statusNote = "録画中はカメラ切替できません（録画を停止してから切替してください）"
+                    )
+                )
+            }
+            broadcastStatusIfHosting()
+            return
+        }
         cameraCapturer?.switchCamera(front)
         _uiState.update { state ->
             // Turn off rear LED torch when switching to front camera
@@ -400,6 +411,17 @@ class MonitoringCameraController(
     }
 
     fun setCameraQuality(quality: CameraQuality) {
+        if (_uiState.value.cameraStatus.isRecording) {
+            _uiState.update { state ->
+                state.copy(
+                    cameraStatus = state.cameraStatus.copy(
+                        statusNote = "録画中は画質変更できません（録画を停止してから変更してください）"
+                    )
+                )
+            }
+            broadcastStatusIfHosting()
+            return
+        }
         val fps = if (_uiState.value.cameraStatus.lowLightBoost) 15 else 30
         cameraCapturer?.changeCaptureFormat(quality.width, quality.height, fps)
         _uiState.update { state ->
@@ -486,57 +508,85 @@ class MonitoringCameraController(
     fun startRecording() {
         val status = _uiState.value.cameraStatus
         if (status.isRecording || status.isEncrypting) return
-        val vTrack = _localVideoTrack.value ?: return
+        val capturer = cameraCapturer ?: return
         if (sessionPassphrase == null) {
             _uiState.update { it.copy(errorMessage = "録画暗号化用のパスフレーズが未ロック解除です") }
             return
         }
 
-        try {
-            val tmpFile = vaultRepository.createTempRecordingFile()
-            currentTempMp4 = tmpFile
-            val fps = if (status.lowLightBoost) 15 else 30
-            val recorder = EncryptedMediaRecorder(
-                outputMp4File = tmpFile,
-                width = status.quality.width,
-                height = status.quality.height,
-                bitrateBps = status.quality.bitrateBps,
-                fps = fps,
-                recordAudio = status.audioEnabled
-            )
-            recorder.start()
-            vTrack.addSink(recorder)
-            mediaRecorder = recorder
+        val hasAudioPerm = ContextCompat.checkSelfPermission(
+            appContext,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
 
-            _uiState.update { state ->
-                state.copy(
-                    cameraStatus = state.cameraStatus.copy(
-                        isRecording = true,
-                        recordingElapsedSec = 0L,
-                        statusNote = "録画中..."
-                    )
+        scope.launch(Dispatchers.IO) {
+            var recorder: EncryptedMediaRecorder? = null
+            var tmpFile: File? = null
+            try {
+                val createdTmp = vaultRepository.createTempRecordingFile()
+                tmpFile = createdTmp
+                val recConfig = capturer.resolveRecordingConfig(
+                    preferredWidth = status.quality.width,
+                    preferredHeight = status.quality.height
                 )
-            }
-            updateForegroundNotification()
-            broadcastStatusIfHosting()
+                val fps = if (status.lowLightBoost) 15 else 30
+                val newRecorder = EncryptedMediaRecorder(
+                    context = appContext,
+                    outputMp4File = createdTmp,
+                    width = recConfig.width,
+                    height = recConfig.height,
+                    bitrateBps = status.quality.bitrateBps,
+                    fps = fps,
+                    orientationHint = recConfig.orientationHint,
+                    recordAudio = status.audioEnabled && hasAudioPerm
+                )
+                recorder = newRecorder
+                val recSurface = newRecorder.prepare()
 
-            recordingTimerJob?.cancel()
-            recordingTimerJob = scope.launch {
-                var sec = 0L
-                while (isActive && _uiState.value.cameraStatus.isRecording) {
-                    delay(1000L)
-                    sec += 1L
-                    _uiState.update { state ->
-                        state.copy(
-                            cameraStatus = state.cameraStatus.copy(recordingElapsedSec = sec)
-                        )
-                    }
-                    updateForegroundNotification()
-                    broadcastStatusIfHosting()
+                val attached = capturer.setRecordingSurfaceSync(recSurface)
+                if (!attached) {
+                    newRecorder.abortAndRelease()
+                    _uiState.update { it.copy(errorMessage = "カメラの録画セッション切替に失敗しました") }
+                    return@launch
                 }
+
+                newRecorder.startRecording()
+                currentTempMp4 = createdTmp
+                mediaRecorder = newRecorder
+
+                _uiState.update { state ->
+                    state.copy(
+                        cameraStatus = state.cameraStatus.copy(
+                            isRecording = true,
+                            recordingElapsedSec = 0L,
+                            statusNote = "高画質録画中 (${recConfig.width}x${recConfig.height})..."
+                        )
+                    )
+                }
+                updateForegroundNotification()
+                broadcastStatusIfHosting()
+
+                recordingTimerJob?.cancel()
+                recordingTimerJob = scope.launch {
+                    var sec = 0L
+                    while (isActive && _uiState.value.cameraStatus.isRecording) {
+                        delay(1000L)
+                        sec += 1L
+                        _uiState.update { state ->
+                            state.copy(
+                                cameraStatus = state.cameraStatus.copy(recordingElapsedSec = sec)
+                            )
+                        }
+                        updateForegroundNotification()
+                        broadcastStatusIfHosting()
+                    }
+                }
+            } catch (t: Throwable) {
+                capturer.setRecordingSurfaceSync(null)
+                recorder?.abortAndRelease()
+                tmpFile?.delete()
+                _uiState.update { it.copy(errorMessage = "録画の開始に失敗しました: ${t.message}") }
             }
-        } catch (t: Throwable) {
-            _uiState.update { it.copy(errorMessage = "録画の開始に失敗しました: ${t.message}") }
         }
     }
 
@@ -548,7 +598,6 @@ class MonitoringCameraController(
         recordingTimerJob?.cancel()
         recordingTimerJob = null
 
-        _localVideoTrack.value?.removeSink(recorder)
         _uiState.update { state ->
             state.copy(
                 cameraStatus = state.cameraStatus.copy(
@@ -562,8 +611,11 @@ class MonitoringCameraController(
         broadcastStatusIfHosting()
 
         val passCopy = copySessionPassphraseOrNull()
-        scope.launch {
+        val capturer = cameraCapturer
+        scope.launch(Dispatchers.IO) {
             try {
+                // CRITICAL: detach recording Surface from Camera2 BEFORE stopping MediaRecorder
+                capturer?.setRecordingSurfaceSync(null)
                 val finalized = recorder.stopAndFinalize()
                 if (finalized && tmpFile != null && passCopy != null) {
                     val saved = vaultRepository.encryptAndSaveRecording(tmpFile, passCopy)
@@ -859,11 +911,16 @@ class MonitoringCameraController(
     }
 
     fun stopActiveMode() {
-        if (_uiState.value.cameraStatus.isRecording) {
-            stopRecordingAndEncrypt()
-        }
+        val wasRecording = _uiState.value.cameraStatus.isRecording && mediaRecorder != null
         recordingTimerJob?.cancel()
         recordingTimerJob = null
+
+        // Stop Camera2 first if we are tearing down the whole mode so MediaRecorder's Surface is cleanly idle
+        if (wasRecording) {
+            cameraCapturer?.let { runCatching { it.dispose() } }
+            cameraCapturer = null
+            stopRecordingAndEncrypt()
+        }
 
         disconnectClientOnly()
 

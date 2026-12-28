@@ -9,6 +9,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.media.MediaRecorder
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Range
@@ -20,12 +21,24 @@ import org.webrtc.SurfaceTextureHelper
 import org.webrtc.TextureBufferImpl
 import org.webrtc.VideoCapturer
 import org.webrtc.VideoFrame
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+
+data class RecordingSurfaceConfig(
+    val width: Int,
+    val height: Int,
+    val orientationHint: Int
+)
 
 /**
  * Custom WebRTC VideoCapturer backed directly by Android Camera2.
- * Provides first-class hardware control over rear LED torch, low-light exposure + 15fps boost,
- * resolution switching, and front/back camera switching without CAMERA_IN_USE conflicts.
+ * Supports dual-surface output so Camera2 feeds BOTH:
+ * 1. WebRTC SurfaceTexture (live preview + low-latency LAN streaming)
+ * 2. Optional hardware MediaRecorder Surface (zero-copy GPU-direct high-bitrate MP4 recording)
+ *
+ * Also provides direct hardware control over rear LED torch, low-light exposure + 15fps boost,
+ * high-quality ISP noise reduction / edge enhancement / stabilization, resolution, and lens switching.
  */
 class ShortsCamera2Capturer(
     private val appContext: Context,
@@ -43,6 +56,7 @@ class ShortsCamera2Capturer(
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var previewSurface: Surface? = null
+    private var recordingSurface: Surface? = null
     private var previewRequestBuilder: CaptureRequest.Builder? = null
 
     @Volatile
@@ -90,14 +104,15 @@ class ShortsCamera2Capturer(
 
     override fun stopCapture() {
         isStarted = false
+        recordingSurface = null
         val handler = cameraHandler
         if (handler != null) {
-            val latch = java.util.concurrent.CountDownLatch(1)
+            val latch = CountDownLatch(1)
             handler.post {
                 closeCameraInternal()
                 latch.countDown()
             }
-            runCatching { latch.await(2, java.util.concurrent.TimeUnit.SECONDS) }
+            runCatching { latch.await(2, TimeUnit.SECONDS) }
         } else {
             closeCameraInternal()
         }
@@ -125,11 +140,73 @@ class ShortsCamera2Capturer(
 
     override fun isScreencast(): Boolean = false
 
+    /**
+     * Resolves the best hardware-supported MediaRecorder resolution and exact MP4 orientation hint
+     * for the currently active Camera2 device.
+     */
+    fun resolveRecordingConfig(preferredWidth: Int, preferredHeight: Int): RecordingSurfaceConfig {
+        val camId = activeCameraId ?: findCameraId(isFrontCamera) ?: findCameraId(!isFrontCamera)
+        val chars = camId?.let { runCatching { cameraManager.getCameraCharacteristics(it) }.getOrNull() }
+        val map = chars?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val recorderSizes = map?.getOutputSizes(MediaRecorder::class.java)
+            ?.filter { it.width <= 1920 && it.height <= 1088 }
+            .orEmpty()
+
+        val chosen = if (recorderSizes.isNotEmpty()) {
+            // Prefer exact 16:9 / matching aspect ratio sizes supported by MediaRecorder
+            recorderSizes.minByOrNull { size ->
+                abs(size.width - preferredWidth) + abs(size.height - preferredHeight)
+            } ?: Size(preferredWidth, preferredHeight)
+        } else {
+            Size((preferredWidth / 2) * 2, (preferredHeight / 2) * 2)
+        }
+
+        val sensorOrientation = chars?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val frontFacing = chars?.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+        val orientationHint = computeRecorderOrientationHint(sensorOrientation, frontFacing)
+
+        return RecordingSurfaceConfig(
+            width = (chosen.width / 2) * 2,
+            height = (chosen.height / 2) * 2,
+            orientationHint = orientationHint
+        )
+    }
+
+    /**
+     * Attaches or detaches a hardware MediaRecorder Surface to the live Camera2 capture session.
+     * Blocks briefly (up to 2.5s) until the CameraCaptureSession has cleanly reconfigured so
+     * MediaRecorder.start() / MediaRecorder.stop() never races with Camera2.
+     */
+    fun setRecordingSurfaceSync(surface: Surface?): Boolean {
+        val handler = cameraHandler ?: return false
+        if (!isStarted) {
+            recordingSurface = null
+            return false
+        }
+        val latch = CountDownLatch(1)
+        var ok = false
+        handler.post {
+            recordingSurface = surface
+            val camera = cameraDevice
+            val helper = surfaceTextureHelper
+            if (camera == null || helper == null) {
+                ok = false
+                latch.countDown()
+            } else {
+                reconfigureSessionInternal(camera, helper) { configured ->
+                    ok = configured
+                    latch.countDown()
+                }
+            }
+        }
+        runCatching { latch.await(2500, TimeUnit.MILLISECONDS) }
+        return ok
+    }
+
     fun switchCamera(front: Boolean) {
         if (isFrontCamera == front) return
         isFrontCamera = front
         if (front) {
-            // Front camera does not have a rear LED torch
             torchEnabled = false
         }
         if (isStarted) {
@@ -213,7 +290,9 @@ class ShortsCamera2Capturer(
                             return
                         }
                         cameraDevice = camera
-                        createSessionInternal(camera, helper)
+                        reconfigureSessionInternal(camera, helper) { success ->
+                            capturerObserver?.onCapturerStarted(success)
+                        }
                     }
 
                     override fun onDisconnected(camera: CameraDevice) {
@@ -235,14 +314,30 @@ class ShortsCamera2Capturer(
     }
 
     @Suppress("DEPRECATION")
-    private fun createSessionInternal(camera: CameraDevice, helper: SurfaceTextureHelper) {
+    private fun reconfigureSessionInternal(
+        camera: CameraDevice,
+        helper: SurfaceTextureHelper,
+        onComplete: (Boolean) -> Unit
+    ) {
         try {
-            previewSurface?.release()
-            val surface = Surface(helper.surfaceTexture)
-            previewSurface = surface
+            runCatching { captureSession?.stopRepeating() }
+            runCatching { captureSession?.close() }
+            captureSession = null
+
+            if (previewSurface == null || previewSurface?.isValid != true) {
+                previewSurface?.release()
+                previewSurface = Surface(helper.surfaceTexture)
+            }
+            val pSurface = previewSurface!!
+            val rSurface = recordingSurface?.takeIf { it.isValid }
+
+            val outputs = if (rSurface != null) listOf(pSurface, rSurface) else listOf(pSurface)
 
             val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                addTarget(surface)
+                addTarget(pSurface)
+                if (rSurface != null) {
+                    addTarget(rSurface)
+                }
                 set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                 set(
                     CaptureRequest.CONTROL_AF_MODE,
@@ -253,30 +348,31 @@ class ShortsCamera2Capturer(
             applyCameraSettings(builder)
 
             camera.createCaptureSession(
-                listOf(surface),
+                outputs,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
                         if (!isStarted || cameraDevice == null) {
                             runCatching { session.close() }
+                            onComplete(false)
                             return
                         }
                         captureSession = session
                         try {
                             session.setRepeatingRequest(builder.build(), null, cameraHandler)
-                            capturerObserver?.onCapturerStarted(true)
+                            onComplete(true)
                         } catch (_: Throwable) {
-                            capturerObserver?.onCapturerStarted(false)
+                            onComplete(false)
                         }
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
-                        capturerObserver?.onCapturerStarted(false)
+                        onComplete(false)
                     }
                 },
                 cameraHandler
             )
         } catch (_: Throwable) {
-            capturerObserver?.onCapturerStarted(false)
+            onComplete(false)
         }
     }
 
@@ -322,6 +418,39 @@ class ShortsCamera2Capturer(
         if (bestRange != null) {
             builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, bestRange)
         }
+
+        // 4. High-quality ISP noise reduction, edge enhancement, and stabilization for crisp recording
+        val nrModes = chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
+        if (nrModes != null) {
+            when {
+                nrModes.contains(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY) ->
+                    builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+                nrModes.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST) ->
+                    builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
+            }
+        }
+
+        val edgeModes = chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
+        if (edgeModes != null) {
+            when {
+                edgeModes.contains(CaptureRequest.EDGE_MODE_HIGH_QUALITY) ->
+                    builder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
+                edgeModes.contains(CaptureRequest.EDGE_MODE_FAST) ->
+                    builder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST)
+            }
+        }
+
+        val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+        val eisModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+        when {
+            oisModes?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) == true -> {
+                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+                builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+            }
+            eisModes?.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true -> {
+                builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+            }
+        }
     }
 
     private fun closeCameraInternal() {
@@ -362,7 +491,6 @@ class ShortsCamera2Capturer(
 
     private fun chooseBestFpsRange(ranges: Array<Range<Int>>?, targetFps: Int): Range<Int>? {
         if (ranges.isNullOrEmpty()) return null
-        // Some OEMs report FPS scaled by 1000 (e.g., 15000..30000)
         val scale = if (ranges.any { it.upper > 1000 }) 1000 else 1
         val scaledTarget = targetFps * scale
         return ranges.minByOrNull { range ->
@@ -371,17 +499,33 @@ class ShortsCamera2Capturer(
     }
 
     @Suppress("DEPRECATION")
-    private fun computeFrameOrientation(sensorOrientation: Int, front: Boolean): Int {
+    private fun getDisplayRotationDegrees(): Int {
         val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        var rotation = when (wm?.defaultDisplay?.rotation) {
+        return when (wm?.defaultDisplay?.rotation) {
             Surface.ROTATION_90 -> 90
             Surface.ROTATION_180 -> 180
             Surface.ROTATION_270 -> 270
             else -> 0
         }
+    }
+
+    private fun computeFrameOrientation(sensorOrientation: Int, front: Boolean): Int {
+        var rotation = getDisplayRotationDegrees()
         if (!front) {
             rotation = 360 - rotation
         }
         return (sensorOrientation + rotation) % 360
+    }
+
+    /**
+     * Standard Android Camera2 -> MediaRecorder MP4 orientation hint (matches official Camera2Video).
+     */
+    private fun computeRecorderOrientationHint(sensorOrientation: Int, front: Boolean): Int {
+        val displayDegrees = getDisplayRotationDegrees()
+        return if (front) {
+            (sensorOrientation + displayDegrees) % 360
+        } else {
+            (sensorOrientation - displayDegrees + 360) % 360
+        }
     }
 }
