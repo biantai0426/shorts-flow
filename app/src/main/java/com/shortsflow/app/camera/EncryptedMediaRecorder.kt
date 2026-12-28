@@ -19,6 +19,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Records WebRTC VideoFrames (H.264) + optional microphone audio (AAC) simultaneously while
  * streaming live, writing to a temporary MP4 file that is then encrypted into SFENC v1.
+ *
+ * Lazily initializes MediaCodec from the exact first incoming VideoFrame dimensions and uses
+ * the hardware codec's actual input ByteBuffer capacity alongside getInputImage() so hardware
+ * stride/slice-height padding never corrupts chroma planes.
  */
 class EncryptedMediaRecorder(
     private val outputMp4File: File,
@@ -61,6 +65,21 @@ class EncryptedMediaRecorder(
 
         muxer = MediaMuxer(outputMp4File.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
 
+        if (recordAudio) {
+            if (!startAudioPipeline()) {
+                hasAudioTrackExpected = false
+            }
+        }
+    }
+
+    private fun ensureVideoEncoderInitialized(actualWidth: Int, actualHeight: Int): MediaCodec? {
+        videoEncoder?.let { return it }
+        val w = (actualWidth / 2) * 2
+        val h = (actualHeight / 2) * 2
+        if (w <= 0 || h <= 0) return null
+        encodedWidth = w
+        encodedHeight = h
+
         val videoFormat = MediaFormat.createVideoFormat(
             MediaFormat.MIMETYPE_VIDEO_AVC,
             encodedWidth,
@@ -72,19 +91,15 @@ class EncryptedMediaRecorder(
             )
             setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
 
-        videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
             configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             start()
         }
-
-        if (recordAudio) {
-            if (!startAudioPipeline()) {
-                hasAudioTrackExpected = false
-            }
-        }
+        videoEncoder = codec
+        return codec
     }
 
     @SuppressLint("MissingPermission")
@@ -167,28 +182,36 @@ class EncryptedMediaRecorder(
     }
 
     private fun encodeVideoFrame(frame: VideoFrame) {
-        val encoder = videoEncoder ?: return
-        if (!orientationSet) {
-            orientationSet = true
-            synchronized(muxerLock) {
-                if (!muxerStarted) {
-                    runCatching { muxer?.setOrientationHint(frame.rotation) }
-                }
-            }
-        }
-
         val i420 = frame.buffer.toI420() ?: return
         try {
+            val encoder = ensureVideoEncoderInitialized(i420.width, i420.height) ?: return
+
+            if (!orientationSet) {
+                orientationSet = true
+                val normalizedRotation = ((frame.rotation % 360) + 360) % 360
+                val validHint = when (normalizedRotation) {
+                    0, 90, 180, 270 -> normalizedRotation
+                    else -> 0
+                }
+                synchronized(muxerLock) {
+                    if (!muxerStarted) {
+                        runCatching { muxer?.setOrientationHint(validHint) }
+                    }
+                }
+            }
+
             val inputIndex = encoder.dequeueInputBuffer(10_000L)
             if (inputIndex >= 0) {
+                // Query the actual hardware-aligned input buffer size BEFORE calling getInputImage()
+                val queueSize = encoder.getInputBuffer(inputIndex)?.capacity()
+                    ?: (encodedWidth * encodedHeight * 3 / 2)
                 val image = encoder.getInputImage(inputIndex)
                 if (image != null) {
                     copyI420ToImage(i420, image, encodedWidth, encodedHeight)
                     val nowNs = System.nanoTime()
                     if (startTimeNs < 0L) startTimeNs = nowNs
                     val ptsUs = (nowNs - startTimeNs) / 1000L
-                    val byteCount = encodedWidth * encodedHeight * 3 / 2
-                    encoder.queueInputBuffer(inputIndex, 0, byteCount, ptsUs, 0)
+                    encoder.queueInputBuffer(inputIndex, 0, queueSize, ptsUs, 0)
                 } else {
                     encoder.queueInputBuffer(inputIndex, 0, 0, 0L, 0)
                 }
@@ -207,8 +230,8 @@ class EncryptedMediaRecorder(
     ) {
         val planes = dst.planes
         if (planes.size < 3) return
-        val copyW = minOf(src.width, targetW)
-        val copyH = minOf(src.height, targetH)
+        val copyW = minOf(src.width, targetW, dst.width)
+        val copyH = minOf(src.height, targetH, dst.height)
 
         copyPlane(src.dataY, src.strideY, planes[0].buffer, planes[0].rowStride, planes[0].pixelStride, copyW, copyH)
         copyPlane(src.dataU, src.strideU, planes[1].buffer, planes[1].rowStride, planes[1].pixelStride, copyW / 2, copyH / 2)
@@ -225,22 +248,24 @@ class EncryptedMediaRecorder(
         height: Int
     ) {
         val rowBytes = ByteArray(width)
+        val srcDup = src.duplicate()
+        val dstDup = dst.duplicate()
         for (row in 0 until height) {
             val srcPos = row * srcStride
-            if (srcPos + width > src.limit()) break
-            src.position(srcPos)
-            src.get(rowBytes, 0, width)
+            if (srcPos + width > srcDup.limit()) break
+            srcDup.position(srcPos)
+            srcDup.get(rowBytes, 0, width)
 
             val dstRowStart = row * dstRowStride
             if (dstPixelStride == 1) {
-                if (dstRowStart + width > dst.capacity()) break
-                dst.position(dstRowStart)
-                dst.put(rowBytes, 0, width)
+                if (dstRowStart + width > dstDup.capacity()) break
+                dstDup.position(dstRowStart)
+                dstDup.put(rowBytes, 0, width)
             } else {
                 for (col in 0 until width) {
                     val dstIdx = dstRowStart + col * dstPixelStride
-                    if (dstIdx >= dst.capacity()) break
-                    dst.put(dstIdx, rowBytes[col])
+                    if (dstIdx >= dstDup.capacity()) break
+                    dstDup.put(dstIdx, rowBytes[col])
                 }
             }
         }
@@ -271,6 +296,9 @@ class EncryptedMediaRecorder(
                         }
                     }
                     encoder.releaseOutputBuffer(outIndex, false)
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        break
+                    }
                 }
                 else -> break
             }
@@ -348,9 +376,18 @@ class EncryptedMediaRecorder(
         videoExecutor.shutdown()
         runCatching { videoExecutor.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS) }
 
-        runCatching { videoEncoder?.let { drainVideoEncoder(it) } }
-        runCatching { videoEncoder?.stop() }
-        runCatching { videoEncoder?.release() }
+        videoEncoder?.let { encoder ->
+            runCatching {
+                val eosIndex = encoder.dequeueInputBuffer(50_000L)
+                if (eosIndex >= 0) {
+                    val ptsUs = if (startTimeNs >= 0L) (System.nanoTime() - startTimeNs) / 1000L else 0L
+                    encoder.queueInputBuffer(eosIndex, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                }
+                drainVideoEncoder(encoder)
+            }
+            runCatching { encoder.stop() }
+            runCatching { encoder.release() }
+        }
         videoEncoder = null
 
         runCatching { audioEncoder?.stop() }

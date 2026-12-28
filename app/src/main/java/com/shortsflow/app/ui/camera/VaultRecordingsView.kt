@@ -477,12 +477,16 @@ private fun EncryptedVideoPlayerDialog(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isBuffering by remember { mutableStateOf(true) }
 
+    val dataSourceFactory = remember(item.filePath) {
+        SfEncDataSource.Factory(File(item.filePath), passphraseProvider)
+    }
+
     val exoPlayer = remember(item.filePath) {
         val file = File(item.filePath)
-        val dataSourceFactory = SfEncDataSource.Factory(file, passphraseProvider)
         val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
             .createMediaSource(MediaItem.fromUri(Uri.fromFile(file)))
         ExoPlayer.Builder(context).build().apply {
+            videoScalingMode = androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT
             setMediaSource(mediaSource)
             addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
@@ -499,20 +503,25 @@ private fun EncryptedVideoPlayerDialog(
         }
     }
 
-    DisposableEffect(exoPlayer) {
+    DisposableEffect(exoPlayer, dataSourceFactory) {
         onDispose {
             exoPlayer.release()
+            dataSourceFactory.close()
         }
     }
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
+                .padding(bottom = 0.dp)
         ) {
             if (errorMessage != null) {
                 Column(
@@ -538,15 +547,26 @@ private fun EncryptedVideoPlayerDialog(
                 }
             } else {
                 AndroidView(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = 56.dp),
                     factory = { ctx ->
-                        PlayerView(ctx).apply {
+                        (android.view.LayoutInflater.from(ctx).inflate(
+                            com.shortsflow.app.R.layout.vault_player_view,
+                            null
+                        ) as PlayerView).apply {
                             player = exoPlayer
                             useController = true
+                            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
+                        }
+                    },
+                    update = { view ->
+                        if (view.player !== exoPlayer) {
+                            view.player = exoPlayer
                         }
                     }
                 )
@@ -562,7 +582,7 @@ private fun EncryptedVideoPlayerDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(12.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
                     .align(Alignment.TopCenter),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically

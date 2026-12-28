@@ -15,11 +15,13 @@ import kotlin.math.min
 /**
  * Custom Media3 DataSource that decrypts SFENC v1 files on-the-fly in RAM with O(1) chunk seeking.
  * Never writes decrypted plaintext video back to device storage during playback.
+ *
+ * Uses a shared [Factory]-scoped [SfEncRandomAccessReader] so Argon2id key derivation runs only
+ * ONCE per playback session instead of on every MP4 moov probe or ExoPlayer seek.
  */
 @OptIn(UnstableApi::class)
 class SfEncDataSource(
-    private val encryptedFile: File,
-    private val passphraseProvider: () -> CharArray
+    private val readerProvider: () -> SfEncRandomAccessReader
 ) : BaseDataSource(/* isNetwork = */ false) {
 
     private var reader: SfEncRandomAccessReader? = null
@@ -32,17 +34,14 @@ class SfEncDataSource(
         currentUri = dataSpec.uri
         transferInitializing(dataSpec)
 
-        val passCopy = passphraseProvider().copyOf()
-        val openedReader = try {
-            SfEncRandomAccessReader.openWithPassphrase(encryptedFile, passCopy)
+        val sharedReader = try {
+            readerProvider()
         } catch (t: Throwable) {
             throw IOException("暗号化動画の復号・認証に失敗しました: ${t.message}", t)
-        } finally {
-            passCopy.fill('\u0000')
         }
 
-        reader = openedReader
-        val totalLength = openedReader.plaintextLength
+        reader = sharedReader
+        val totalLength = sharedReader.plaintextLength
         if (dataSpec.position > totalLength) {
             close()
             throw IOException("Seek position beyond EOF: ${dataSpec.position} > $totalLength")
@@ -84,7 +83,6 @@ class SfEncDataSource(
 
     override fun close() {
         currentUri = null
-        reader?.close()
         reader = null
         if (opened) {
             opened = false
@@ -95,7 +93,37 @@ class SfEncDataSource(
     class Factory(
         private val encryptedFile: File,
         private val passphraseProvider: () -> CharArray
-    ) : DataSource.Factory {
-        override fun createDataSource(): DataSource = SfEncDataSource(encryptedFile, passphraseProvider)
+    ) : DataSource.Factory, AutoCloseable {
+
+        private val lock = Any()
+        private var cachedReader: SfEncRandomAccessReader? = null
+        private var closed: Boolean = false
+
+        private fun getOrOpenReader(): SfEncRandomAccessReader {
+            synchronized(lock) {
+                if (closed) {
+                    throw IOException("Playback session closed")
+                }
+                cachedReader?.let { return it }
+                val passCopy = passphraseProvider().copyOf()
+                val openedReader = try {
+                    SfEncRandomAccessReader.openWithPassphrase(encryptedFile, passCopy)
+                } finally {
+                    passCopy.fill('\u0000')
+                }
+                cachedReader = openedReader
+                return openedReader
+            }
+        }
+
+        override fun createDataSource(): DataSource = SfEncDataSource(::getOrOpenReader)
+
+        override fun close() {
+            synchronized(lock) {
+                closed = true
+                cachedReader?.close()
+                cachedReader = null
+            }
+        }
     }
 }
