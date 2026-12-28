@@ -2,6 +2,7 @@ package com.shortsflow.app.camera
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -16,7 +17,9 @@ import android.view.Surface
 import android.view.WindowManager
 import org.webrtc.CapturerObserver
 import org.webrtc.SurfaceTextureHelper
+import org.webrtc.TextureBufferImpl
 import org.webrtc.VideoCapturer
+import org.webrtc.VideoFrame
 import kotlin.math.abs
 
 /**
@@ -167,13 +170,37 @@ class ShortsCamera2Capturer(
 
         val characteristics = runCatching { cameraManager.getCameraCharacteristics(cameraId) }.getOrNull()
         val chosenSize = chooseBestSize(characteristics, requestedWidth, requestedHeight)
-        val rotation = computeFrameRotation(characteristics, isFrontCamera)
+        val sensorOrientation = characteristics?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val frontFacing = characteristics?.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
 
         helper.stopListening()
         helper.setTextureSize(chosenSize.width, chosenSize.height)
-        helper.setFrameRotation(rotation)
+        helper.setFrameRotation(0)
         helper.startListening { frame ->
-            capturerObserver?.onFrameCaptured(frame)
+            val texBuffer = frame.buffer as? TextureBufferImpl
+            if (texBuffer != null) {
+                // Undo the mirror and sensor orientation that Android Camera2 bakes into SurfaceTexture,
+                // then report the live device-relative rotation in VideoFrame (canonical WebRTC Camera2Session logic).
+                val transformMatrix = Matrix().apply {
+                    preTranslate(0.5f, 0.5f)
+                    if (frontFacing) {
+                        preScale(-1f, 1f)
+                    }
+                    preRotate(-sensorOrientation.toFloat())
+                    preTranslate(-0.5f, -0.5f)
+                }
+                val modifiedBuffer = texBuffer.applyTransformMatrix(
+                    transformMatrix,
+                    texBuffer.width,
+                    texBuffer.height
+                )
+                val frameOrientation = computeFrameOrientation(sensorOrientation, frontFacing)
+                val modifiedFrame = VideoFrame(modifiedBuffer, frameOrientation, frame.timestampNs)
+                capturerObserver?.onFrameCaptured(modifiedFrame)
+                modifiedFrame.release()
+            } else {
+                capturerObserver?.onFrameCaptured(frame)
+            }
         }
 
         try {
@@ -344,19 +371,17 @@ class ShortsCamera2Capturer(
     }
 
     @Suppress("DEPRECATION")
-    private fun computeFrameRotation(chars: CameraCharacteristics?, front: Boolean): Int {
-        val sensorOrientation = chars?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+    private fun computeFrameOrientation(sensorOrientation: Int, front: Boolean): Int {
         val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        val displayRotation = when (wm?.defaultDisplay?.rotation) {
+        var rotation = when (wm?.defaultDisplay?.rotation) {
             Surface.ROTATION_90 -> 90
             Surface.ROTATION_180 -> 180
             Surface.ROTATION_270 -> 270
             else -> 0
         }
-        return if (front) {
-            (sensorOrientation + displayRotation) % 360
-        } else {
-            (sensorOrientation - displayRotation + 360) % 360
+        if (!front) {
+            rotation = 360 - rotation
         }
+        return (sensorOrientation + rotation) % 360
     }
 }
