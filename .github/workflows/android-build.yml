@@ -30,9 +30,8 @@ jobs:
 
       - name: Accept SDK licenses and install dependencies
         run: |
-          sudo mkdir -p /root/android-sdk
-          echo "y" | sudo /opt/android-sdk/cmdline-tools/bin/sdkmanager --licenses
-          echo "sdk.dir=/root/android-sdk" >> /home/runner/work/shorts-flow/shorts-flow/local.properties
+          echo "y" | sudo /usr/local/lib/android/sdk/cmdline-tools/bin/sdkmanager --licenses
+          echo "sdk.dir=/usr/local/lib/android/sdk" >> /home/runner/work/shorts-flow/shorts-flow/local.properties
 
       - name: Make gradlew executable
         run: chmod +x gradlew
