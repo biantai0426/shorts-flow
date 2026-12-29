@@ -67,7 +67,7 @@ class VaultRepository(private val context: Context) {
                 sizeBytes = outFile.length(),
                 lastModifiedMs = outFile.lastModified()
             )
-            val entity = VaultRecordingEntity.fromVaultRecordingItem(item, quality ?: com.shortsflow.app.camera.CameraQuality.HIGH)
+            val entity = VaultRecordingEntity.fromVaultRecordingItem(item, quality ?: com.shortsflow.app.camera.CameraQuality.P720)
             database.vaultRecordingDao().upsert(entity)
             item
         } finally {

@@ -86,7 +86,7 @@ class MonitoringCameraController(
     private var currentTempMp4: File? = null
     private var recordingTimerJob: Job? = null
 
-    private val _currentQuality = MutableStateFlow(CameraQuality.HIGH)
+    private val _currentQuality = MutableStateFlow(CameraQuality.P720)
     val currentQualityFlow: StateFlow<CameraQuality> = _currentQuality.asStateFlow()
 
     val eglBaseContext: EglBase.Context
@@ -623,6 +623,7 @@ class MonitoringCameraController(
         val capturer = cameraCapturer
         val currentQuality = currentQualityFlow.value
         scope.launch(Dispatchers.IO) {
+            try {
                 // CRITICAL: detach recording Surface from Camera2 BEFORE stopping MediaRecorder
                 capturer?.setRecordingSurfaceSync(null)
                 val finalized = recorder.stopAndFinalize()
