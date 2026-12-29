@@ -9,6 +9,7 @@ import com.shortsflow.app.camera.CameraMonitorUiState
 import com.shortsflow.app.camera.CameraQuality
 import com.shortsflow.app.camera.MonitoringCameraController
 import com.shortsflow.app.camera.VaultRecordingItem
+import com.shortsflow.app.data.local.ShortsDatabase
 import com.shortsflow.app.data.repository.ShortsRepository
 import com.shortsflow.app.domain.model.AppPreferences
 import com.shortsflow.crypto.Argon2Config
@@ -55,13 +56,23 @@ class CameraViewModel(
     private val _vaultFeedback = MutableStateFlow<String?>(null)
     val vaultFeedback: StateFlow<String?> = _vaultFeedback.asStateFlow()
 
+    private val _dbRecordings = MutableStateFlow<List<VaultRecordingItem>>(emptyList())
+    val dbRecordings: StateFlow<List<VaultRecordingItem>> = _dbRecordings.asStateFlow()
+
     val eglBaseContext: EglBase.Context
         get() = controller.eglBaseContext
+
+    private val vaultRecordingDao get() = controller.vaultRepository.database.vaultRecordingDao()
 
     init {
         viewModelScope.launch {
             repository.preferencesFlow.collect { prefs ->
                 controller.setFlashAllowed(prefs.cameraFlashAllowed)
+            }
+        }
+        viewModelScope.launch {
+            vaultRecordingDao.observeAll().collect { entities ->
+                _dbRecordings.value = entities.map { it.toVaultRecordingItem() }
             }
         }
     }
@@ -196,13 +207,20 @@ class CameraViewModel(
 
     fun refreshRecordings() {
         viewModelScope.launch {
-            _recordings.value = controller.vaultRepository.listRecordings()
+            val repoRecordings = controller.vaultRepository.listRecordings()
+            val dbRecordings = vaultRecordingDao.getAllNow()
+            val dbMap = dbRecordings.associateBy { it.filePath }
+            val updatedRepo = repoRecordings.map { item ->
+                dbMap[item.filePath]?.toVaultRecordingItem() ?: item
+            }
+            _recordings.value = updatedRepo
         }
     }
 
     fun deleteRecording(item: VaultRecordingItem) {
         viewModelScope.launch {
             controller.vaultRepository.deleteRecording(item.filePath)
+            vaultRecordingDao.deleteByFilePath(item.filePath)
             refreshRecordings()
             _vaultFeedback.value = "削除しました: ${item.fileName}"
         }

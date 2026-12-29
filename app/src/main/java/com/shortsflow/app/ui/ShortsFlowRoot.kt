@@ -1,9 +1,10 @@
 package com.shortsflow.app.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.gestures.detectPointerGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,10 +21,12 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -86,8 +89,7 @@ private enum class MainDestination(
     FEED("フィード", Icons.Rounded.PlayCircle),
     SEARCH("検索", Icons.Rounded.Search),
     LIBRARY("ライブラリ", Icons.Rounded.Bookmark),
-    SETTINGS("設定", Icons.Rounded.Settings),
-    CAMERA("カメラ", Icons.Rounded.Videocam)
+    SETTINGS("設定", Icons.Rounded.Settings)
 }
 
 private data class ChannelRouteTarget(
@@ -132,9 +134,9 @@ fun ShortsFlowRoot(
     var isPeekingLiveCamera by remember { mutableStateOf(false) }
 
     val isOverlayOpen = activeChannel != null || showGoogleLogin
-    val isFeedVisible = selectedDestination == MainDestination.FEED && !isOverlayOpen && !isPeekingLiveCamera
+    val isFeedVisible = selectedDestination == MainDestination.FEED && !isOverlayOpen
     val isCameraClientScreenVisible =
-        selectedDestination == MainDestination.CAMERA &&
+        isPeekingLiveCamera &&
             !isOverlayOpen &&
             cameraState.activeMode == CameraMode.CLIENT &&
             cameraState.isClientConnected
@@ -173,7 +175,7 @@ fun ShortsFlowRoot(
     LaunchedEffect(isPeekingLiveCamera) {
         if (isPeekingLiveCamera) {
             playerController.pause()
-        } else if (selectedDestination == MainDestination.FEED && !isOverlayOpen) {
+        } else if (!isOverlayOpen) {
             playerController.resume()
         }
     }
@@ -190,7 +192,7 @@ fun ShortsFlowRoot(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_PAUSE -> playerController.pause()
-                Lifecycle.Event.ON_RESUME -> if (isFeedVisible) playerController.resume()
+                Lifecycle.Event.ON_RESUME -> if (!isOverlayOpen) playerController.resume()
                 else -> Unit
             }
         }
@@ -265,7 +267,7 @@ fun ShortsFlowRoot(
                                 }
                             },
                             icon = {
-                                if (dest == MainDestination.CAMERA && isCameraBadgeActive) {
+                                if (dest == MainDestination.FEED && isCameraBadgeActive) {
                                     BadgedBox(
                                         badge = {
                                             Badge(
@@ -394,16 +396,12 @@ fun ShortsFlowRoot(
                                 onRegionChanged = { feedViewModel.refreshFeed() }
                             )
                         }
-
-                        MainDestination.CAMERA -> {
-                            CameraScreen(viewModel = cameraViewModel)
-                        }
                     }
                 }
             }
 
             // Live Camera Peek Overlay while holding the Feed tab (Client Mode connected only)
-            if (isPeekingLiveCamera && cameraState.isClientConnected) {
+            if (isPeekingLiveCamera) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -472,7 +470,7 @@ fun ShortsFlowRoot(
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(
-                                text = "指を離すとショートに戻ります",
+                                text = if (cameraState.isClientConnected) "指を離すとショートに戻ります" else "指を離すとカメラ設定に戻ります",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)

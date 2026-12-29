@@ -77,3 +77,27 @@ interface SearchHistoryDao {
     @Query("DELETE FROM search_history")
     suspend fun clearAll()
 }
+
+@Dao
+interface VaultRecordingDao {
+    @Query("SELECT * FROM vault_recordings ORDER BY encryptedAt DESC")
+    fun observeAll(): Flow<List<VaultRecordingEntity>>
+
+    @Query("SELECT * FROM vault_recordings ORDER BY encryptedAt DESC")
+    suspend fun getAllNow(): List<VaultRecordingEntity>
+
+    @Query("SELECT * FROM vault_recordings WHERE filePath = :filePath LIMIT 1")
+    suspend fun findByFilePath(filePath: String): VaultRecordingEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: VaultRecordingEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<VaultRecordingEntity>)
+
+    @Query("DELETE FROM vault_recordings WHERE filePath = :filePath")
+    suspend fun deleteByFilePath(filePath: String)
+
+    @Query("DELETE FROM vault_recordings")
+    suspend fun clearAll()
+}

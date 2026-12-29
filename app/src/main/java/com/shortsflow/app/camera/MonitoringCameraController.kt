@@ -86,6 +86,9 @@ class MonitoringCameraController(
     private var currentTempMp4: File? = null
     private var recordingTimerJob: Job? = null
 
+    private val _currentQuality = MutableStateFlow(CameraQuality.HIGH)
+    val currentQualityFlow: StateFlow<CameraQuality> = _currentQuality.asStateFlow()
+
     val eglBaseContext: EglBase.Context
         @Synchronized
         get() {
@@ -562,11 +565,12 @@ class MonitoringCameraController(
         broadcastStatusIfHosting()
 
         val passCopy = copySessionPassphraseOrNull()
+        val currentQuality = currentQualityFlow.value
         scope.launch {
             try {
                 val finalized = recorder.stopAndFinalize()
                 if (finalized && tmpFile != null && passCopy != null) {
-                    val saved = vaultRepository.encryptAndSaveRecording(tmpFile, passCopy)
+                    val saved = vaultRepository.encryptAndSaveRecording(tmpFile, passCopy, currentQuality)
                     _uiState.update { state ->
                         state.copy(
                             lastSavedRecordingName = saved.fileName,

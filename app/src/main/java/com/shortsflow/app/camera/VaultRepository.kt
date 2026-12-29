@@ -3,6 +3,8 @@ package com.shortsflow.app.camera
 import android.content.Context
 import android.net.Uri
 import com.shortsflow.app.BuildConfig
+import com.shortsflow.app.data.local.ShortsDatabase
+import com.shortsflow.app.data.local.VaultRecordingEntity
 import com.shortsflow.crypto.Argon2Config
 import com.shortsflow.crypto.HybridMasterPublicKey
 import com.shortsflow.crypto.SfEncFileCrypto
@@ -19,6 +21,9 @@ import java.util.Locale
  * Files stored here are hidden from system MediaStore / Google Photos galleries.
  */
 class VaultRepository(private val context: Context) {
+
+    val database: ShortsDatabase
+        get() = ShortsDatabase.getInstance(context)
 
     private val vaultDir: File
         get() = File(context.filesDir, "vault").apply {
@@ -43,7 +48,8 @@ class VaultRepository(private val context: Context) {
 
     suspend fun encryptAndSaveRecording(
         tempPlainMp4: File,
-        passphrase: CharArray
+        passphrase: CharArray,
+        quality: com.shortsflow.app.camera.CameraQuality? = null
     ): VaultRecordingItem = withContext(Dispatchers.IO) {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val outFile = File(vaultDir, "rec_$stamp.sfenc")
@@ -55,12 +61,15 @@ class VaultRepository(private val context: Context) {
                 masterPublicKey = masterPublicKey,
                 argon2Config = Argon2Config()
             )
-            VaultRecordingItem(
+            val item = VaultRecordingItem(
                 fileName = outFile.name,
                 filePath = outFile.absolutePath,
                 sizeBytes = outFile.length(),
                 lastModifiedMs = outFile.lastModified()
             )
+            val entity = VaultRecordingEntity.fromVaultRecordingItem(item, quality ?: com.shortsflow.app.camera.CameraQuality.HIGH)
+            database.vaultRecordingDao().upsert(entity)
+            item
         } finally {
             secureDelete(tempPlainMp4)
         }
@@ -84,6 +93,7 @@ class VaultRepository(private val context: Context) {
         val file = File(filePath)
         if (!file.exists()) return@withContext false
         secureDelete(file)
+        database.vaultRecordingDao().deleteByFilePath(filePath)
         true
     }
 
