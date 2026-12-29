@@ -3,6 +3,7 @@ package com.shortsflow.app.data.local
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.shortsflow.app.camera.CameraQuality
+import com.shortsflow.app.camera.VaultRecordingItem
 import com.shortsflow.app.domain.model.ShortVideo
 
 @Entity(tableName = "favorite_shorts")
