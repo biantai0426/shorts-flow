@@ -133,29 +133,29 @@ fun ShortsFlowRoot(
 
     val isOverlayOpen = activeChannel != null || showGoogleLogin
     val isFeedVisible = selectedDestination == MainDestination.FEED && !isOverlayOpen
-    val isCameraClientScreenVisible =
-        isPeekingLiveCamera &&
-            !isOverlayOpen &&
+    // Camera Client controls are active whenever connected to a camera (regardless of live peek)
+    val isCameraClientConnected =
+        !isOverlayOpen &&
             cameraState.activeMode == CameraMode.CLIENT &&
             cameraState.isClientConnected
 
     val feedVolumeEvents = remember { MutableSharedFlow<VolumeNavDirection>(extraBufferCapacity = 4) }
 
-    // Route hardware volume keys ONLY to:
-    // 1. Shorts Feed navigation when Feed is visible (and enabled in settings)
-    // 2. Camera Client controls (Up = Record, Down = Light) ONLY while viewing the visible Camera Client screen
+    // Route hardware volume keys to:
+    // 1. Camera Client controls (Up = Record toggle, Down = Send notification) whenever connected — takes priority
+    // 2. Shorts Feed navigation when Feed is visible (and enabled in settings)
     val shouldInterceptFeedVolume =
         isFeedVisible && !isFeedModalOpen && preferences.volumeKeyNavigationEnabled
-    val shouldInterceptVolumeKeys = shouldInterceptFeedVolume || isCameraClientScreenVisible
+    val shouldInterceptVolumeKeys = shouldInterceptFeedVolume || isCameraClientConnected
 
     LaunchedEffect(shouldInterceptVolumeKeys) {
         onVolumeKeyInterceptChanged(shouldInterceptVolumeKeys)
     }
 
-    LaunchedEffect(volumeNavEvents, shouldInterceptFeedVolume, isCameraClientScreenVisible) {
+    LaunchedEffect(volumeNavEvents, shouldInterceptFeedVolume, isCameraClientConnected) {
         volumeNavEvents.collect { direction ->
             when {
-                isCameraClientScreenVisible -> {
+                isCameraClientConnected -> {
                     when (direction) {
                         VolumeNavDirection.PREVIOUS -> cameraController.handleClientVolumeUp()
                         VolumeNavDirection.NEXT -> cameraController.handleClientVolumeDown()

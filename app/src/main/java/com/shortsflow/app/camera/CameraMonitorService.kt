@@ -131,8 +131,10 @@ class CameraMonitorService : Service() {
     companion object {
         private const val CHANNEL_ID = "shortsflow_camera_monitor"
         private const val LIGHT_CHANNEL_ID = "shortsflow_camera_light_events"
+        private const val CLIENT_NOTIFY_CHANNEL_ID = "shortsflow_camera_client_notify"
         private const val NOTIFICATION_ID = 4102
         private const val FRONT_LIGHT_NOTIFICATION_ID = 4103
+        private const val CLIENT_NOTIFY_NOTIFICATION_ID = 4104
 
         const val ACTION_START_OR_UPDATE = "com.shortsflow.app.camera.ACTION_START_OR_UPDATE"
         const val ACTION_STOP = "com.shortsflow.app.camera.ACTION_STOP"
@@ -227,6 +229,59 @@ class CameraMonitorService : Service() {
             runCatching {
                 val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 manager.cancel(FRONT_LIGHT_NOTIFICATION_ID)
+            }
+        }
+
+        /**
+         * Posts a notification on THIS (camera) device when a connected client requests it
+         * via the hardware volume-down control.
+         */
+        fun notifyFromClient(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.POST_NOTIFICATIONS
+                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+
+            runCatching {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val channel = NotificationChannel(
+                        CLIENT_NOTIFY_CHANNEL_ID,
+                        "見守りカメラ クライアント通知",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "接続中のクライアントから送られた通知を表示します"
+                    }
+                    manager.createNotificationChannel(channel)
+                }
+
+                val openIntent = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val openPending = PendingIntent.getActivity(
+                    context,
+                    3,
+                    openIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+
+                val notification = NotificationCompat.Builder(context, CLIENT_NOTIFY_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle("見守りカメラ")
+                    .setContentText("クライアントから通知があります")
+                    .setAutoCancel(true)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                    .setContentIntent(openPending)
+                    .build()
+
+                // Unique id per request so each press re-alerts instead of silently updating.
+                val id = CLIENT_NOTIFY_NOTIFICATION_ID + (System.currentTimeMillis() % 1000).toInt()
+                manager.notify(id, notification)
             }
         }
     }

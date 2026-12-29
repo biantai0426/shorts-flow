@@ -117,6 +117,7 @@ object SignalingProtocol {
     const val CMD_TOGGLE_RECORDING = "toggle_recording"
     const val CMD_SET_RECORDING = "set_recording"
     const val CMD_REQUEST_STATUS = "request_status"
+    const val CMD_SHOW_NOTIFICATION = "show_notification"
 
     fun buildCommand(action: String, value: Any? = null): String = JSONObject().apply {
         put("type", TYPE_COMMAND)

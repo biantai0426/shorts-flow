@@ -383,6 +383,10 @@ class MonitoringCameraController(
             SignalingProtocol.CMD_REQUEST_STATUS -> {
                 broadcastStatusIfHosting()
             }
+
+            SignalingProtocol.CMD_SHOW_NOTIFICATION -> {
+                CameraMonitorService.notifyFromClient(appContext)
+            }
         }
     }
 
@@ -859,7 +863,14 @@ class MonitoringCameraController(
     }
 
     /**
-     * Hardware Volume Up while on the visible Camera Client screen: toggle remote recording.
+     * Tell the connected camera device to post a notification on its own screen.
+     */
+    fun sendShowNotification() {
+        sendRawToCamera(SignalingProtocol.buildCommand(SignalingProtocol.CMD_SHOW_NOTIFICATION))
+    }
+
+    /**
+     * Hardware Volume Up while connected as a client: toggle remote recording.
      */
     fun handleClientVolumeUp() {
         if (_uiState.value.activeMode == CameraMode.CLIENT && _uiState.value.isClientConnected) {
@@ -868,12 +879,11 @@ class MonitoringCameraController(
     }
 
     /**
-     * Hardware Volume Down while on the visible Camera Client screen: toggle remote light
-     * (rear LED flash if permitted, or front standard white screen light).
+     * Hardware Volume Down while connected as a client: make the camera device show a notification.
      */
     fun handleClientVolumeDown() {
         if (_uiState.value.activeMode == CameraMode.CLIENT && _uiState.value.isClientConnected) {
-            sendToggleLight()
+            sendShowNotification()
         }
     }
 
