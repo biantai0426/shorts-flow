@@ -104,5 +104,6 @@ data class AppPreferences(
     val cameraTypoCheckEnabled: Boolean = true,
     val cameraPassphraseVerifier: String = "",
     val vaultBiometricLockEnabled: Boolean = true,
-    val lastCameraAddress: String = ""
+    val lastCameraAddress: String = "",
+    val cameraDisguise: DisguiseConfig = DisguiseConfig()
 )

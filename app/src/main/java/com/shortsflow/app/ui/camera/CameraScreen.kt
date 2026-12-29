@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -417,6 +418,22 @@ private fun CameraBroadcasterView(
     val localTrack by viewModel.localVideoTrack.collectAsState()
     val status = state.cameraStatus
 
+    val prefs by viewModel.preferences.collectAsState()
+    val disguise = prefs.cameraDisguise
+    var disguiseEditMode by remember { mutableStateOf(false) }
+    val disguiseImagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val path = copyDisguiseImage(context, uri)
+            if (path != null) {
+                viewModel.updateDisguiseConfig(
+                    viewModel.preferences.value.cameraDisguise.copy(imagePath = path)
+                )
+            }
+        }
+    }
+
     var showQrCard by remember { mutableStateOf(isBroadcast) }
     val primaryEndpoint = state.serverEndpoints.firstOrNull().orEmpty()
     val qrBitmap = remember(primaryEndpoint) {
@@ -426,13 +443,14 @@ private fun CameraBroadcasterView(
     val isFrontWhiteLightActive = status.isFrontCamera && status.lightEnabled
 
     // Keep screen awake while monitoring camera is active & manage window brightness cleanly
-    DisposableEffect(state.nightModeEnabled, isFrontWhiteLightActive, state.frontLightBrightness) {
+    DisposableEffect(state.nightModeEnabled, isFrontWhiteLightActive, state.frontLightBrightness, disguise.enabled) {
         val activity = context.findActivity()
         val window = activity?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (window != null) {
             val lp = window.attributes
             lp.screenBrightness = when {
+                disguise.enabled -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 isFrontWhiteLightActive -> state.frontLightBrightness
                 state.nightModeEnabled -> 0.02f
                 else -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -459,8 +477,27 @@ private fun CameraBroadcasterView(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Transparent standard white front-camera light overlay (always shows clear active/REC status)
-        if (isFrontWhiteLightActive) {
+        // Camouflage ("lock-screen風") overlay — recording keeps running underneath
+        if (disguise.enabled) {
+            CameraDisguiseOverlay(
+                config = disguise,
+                editMode = disguiseEditMode,
+                onConfigChange = { viewModel.updateDisguiseConfig(it) },
+                onPickImage = {
+                    disguiseImagePicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onToggleEdit = { disguiseEditMode = !disguiseEditMode },
+                onDisableDisguise = {
+                    disguiseEditMode = false
+                    viewModel.updateDisguiseConfig(
+                        viewModel.preferences.value.cameraDisguise.copy(enabled = false)
+                    )
+                },
+                onExitToHub = { viewModel.exitCurrentModeToHub() }
+            )
+        } else if (isFrontWhiteLightActive) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -577,6 +614,17 @@ private fun CameraBroadcasterView(
                         modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), CircleShape)
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "終了", tint = Color.White)
+                    }
+
+                    IconButton(
+                        onClick = {
+                            viewModel.updateDisguiseConfig(
+                                viewModel.preferences.value.cameraDisguise.copy(enabled = true)
+                            )
+                        },
+                        modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                    ) {
+                        Icon(Icons.Rounded.Lock, contentDescription = "カモフラ表示", tint = Color.White)
                     }
 
                     if (isBroadcast) {

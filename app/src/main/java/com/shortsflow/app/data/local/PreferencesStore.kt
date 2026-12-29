@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.shortsflow.app.domain.model.AppPreferences
 import com.shortsflow.app.domain.model.ContentRegion
+import com.shortsflow.app.domain.model.DisguiseConfig
 import com.shortsflow.app.domain.model.PreferredQuality
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -30,6 +31,7 @@ class PreferencesStore(private val context: Context) {
         val CAMERA_PASSPHRASE_VERIFIER = stringPreferencesKey("camera_passphrase_verifier")
         val VAULT_BIOMETRIC_LOCK = booleanPreferencesKey("vault_biometric_lock")
         val LAST_CAMERA_ADDRESS = stringPreferencesKey("last_camera_address")
+        val CAMERA_DISGUISE_CONFIG = stringPreferencesKey("camera_disguise_config")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -48,6 +50,7 @@ class PreferencesStore(private val context: Context) {
         val cameraVerifier = prefs[Keys.CAMERA_PASSPHRASE_VERIFIER] ?: ""
         val vaultBiometric = prefs[Keys.VAULT_BIOMETRIC_LOCK] ?: true
         val lastCameraAddr = prefs[Keys.LAST_CAMERA_ADDRESS] ?: ""
+        val disguise = DisguiseConfig.fromJson(prefs[Keys.CAMERA_DISGUISE_CONFIG])
 
         AppPreferences(
             preferredQuality = quality,
@@ -60,7 +63,8 @@ class PreferencesStore(private val context: Context) {
             cameraTypoCheckEnabled = cameraTypoCheck,
             cameraPassphraseVerifier = cameraVerifier,
             vaultBiometricLockEnabled = vaultBiometric,
-            lastCameraAddress = lastCameraAddr
+            lastCameraAddress = lastCameraAddr,
+            cameraDisguise = disguise
         )
     }
 
@@ -109,5 +113,9 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setLastCameraAddress(address: String) {
         context.dataStore.edit { it[Keys.LAST_CAMERA_ADDRESS] = address }
+    }
+
+    suspend fun setCameraDisguiseConfig(json: String) {
+        context.dataStore.edit { it[Keys.CAMERA_DISGUISE_CONFIG] = json }
     }
 }

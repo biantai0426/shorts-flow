@@ -425,4 +425,5 @@ class ShortsRepository(
     suspend fun setCameraPassphraseVerifier(token: String) = preferencesStore.setCameraPassphraseVerifier(token)
     suspend fun setVaultBiometricLockEnabled(enabled: Boolean) = preferencesStore.setVaultBiometricLockEnabled(enabled)
     suspend fun setLastCameraAddress(address: String) = preferencesStore.setLastCameraAddress(address)
+    suspend fun setCameraDisguiseConfig(json: String) = preferencesStore.setCameraDisguiseConfig(json)
 }

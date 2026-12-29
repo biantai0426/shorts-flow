@@ -12,6 +12,7 @@ import com.shortsflow.app.camera.VaultRecordingItem
 import com.shortsflow.app.data.local.ShortsDatabase
 import com.shortsflow.app.data.repository.ShortsRepository
 import com.shortsflow.app.domain.model.AppPreferences
+import com.shortsflow.app.domain.model.DisguiseConfig
 import com.shortsflow.crypto.Argon2Config
 import com.shortsflow.crypto.PassphraseVerifier
 import kotlinx.coroutines.Dispatchers
@@ -251,6 +252,12 @@ class CameraViewModel(
 
     fun clearVaultFeedback() {
         _vaultFeedback.value = null
+    }
+
+    fun updateDisguiseConfig(config: DisguiseConfig) {
+        viewModelScope.launch {
+            repository.setCameraDisguiseConfig(config.toJson())
+        }
     }
 
     fun setQuality(quality: CameraQuality) {
