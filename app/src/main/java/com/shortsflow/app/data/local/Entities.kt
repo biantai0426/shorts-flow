@@ -2,6 +2,7 @@ package com.shortsflow.app.data.local
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.shortsflow.app.camera.CameraQuality
 import com.shortsflow.app.domain.model.ShortVideo
 
 @Entity(tableName = "favorite_shorts")
@@ -66,3 +67,33 @@ data class SearchHistoryEntity(
     @PrimaryKey val query: String,
     val searchedAt: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "vault_recordings")
+data class VaultRecordingEntity(
+    @PrimaryKey val filePath: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+    val qualityName: String,
+    val isEncrypted: Boolean = true,
+    val encryptedAt: Long = System.currentTimeMillis()
+) {
+    fun toVaultRecordingItem(): VaultRecordingItem = VaultRecordingItem(
+        fileName = fileName,
+        filePath = filePath,
+        sizeBytes = sizeBytes,
+        lastModifiedMs = lastModifiedMs
+    )
+
+    companion object {
+        fun fromVaultRecordingItem(item: VaultRecordingItem, quality: CameraQuality): VaultRecordingEntity = VaultRecordingEntity(
+            filePath = item.filePath,
+            fileName = item.fileName,
+            sizeBytes = item.sizeBytes,
+            lastModifiedMs = item.lastModifiedMs,
+            qualityName = quality.name,
+            isEncrypted = true,
+            encryptedAt = System.currentTimeMillis()
+        )
+    }
+}

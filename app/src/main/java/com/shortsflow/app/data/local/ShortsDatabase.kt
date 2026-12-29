@@ -10,9 +10,10 @@ import androidx.room.RoomDatabase
         FavoriteShortEntity::class,
         WatchHistoryEntity::class,
         SubscribedChannelEntity::class,
-        SearchHistoryEntity::class
+        SearchHistoryEntity::class,
+        VaultRecordingEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class ShortsDatabase : RoomDatabase() {
@@ -20,6 +21,7 @@ abstract class ShortsDatabase : RoomDatabase() {
     abstract fun watchHistoryDao(): WatchHistoryDao
     abstract fun subscribedChannelDao(): SubscribedChannelDao
     abstract fun searchHistoryDao(): SearchHistoryDao
+    abstract fun vaultRecordingDao(): VaultRecordingDao
 
     companion object {
         @Volatile
@@ -31,7 +33,9 @@ abstract class ShortsDatabase : RoomDatabase() {
                     context.applicationContext,
                     ShortsDatabase::class.java,
                     "shorts_flow.db"
-                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration()
+                    .build().also { INSTANCE = it }
             }
         }
     }
