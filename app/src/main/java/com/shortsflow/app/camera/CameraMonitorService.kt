@@ -85,26 +85,18 @@ class CameraMonitorService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val title = when {
-            isRecording -> "見守りカメラ 録画中 (${formatElapsed(elapsedSec)})"
-            isBroadcast -> "見守りカメラ 配信中"
-            else -> "見守りカメラ 稼働中"
-        }
-        val content = when {
-            isRecording -> "録画データは暗号化してアプリ専用領域に保存されます"
-            isBroadcast -> "ローカルネットワーク経由で映像を配信しています"
-            else -> "単体カメラモードが稼働しています"
-        }
+        val title = "同期中"
+        val content = "データを同期しています"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setSmallIcon(android.R.drawable.ic_popup_sync)
             .setContentTitle(title)
             .setContentText(content)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openPending)
-            .addAction(android.R.drawable.ic_media_pause, "カメラを終了", stopPending)
+            .addAction(android.R.drawable.ic_media_pause, "停止", stopPending)
             .build()
     }
 
@@ -113,10 +105,10 @@ class CameraMonitorService : Service() {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "見守りカメラ稼働通知",
+                "同期",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "見守りカメラの稼働中・録画中を常に通知します"
+                description = "データの同期状況を表示します"
             }
             manager.createNotificationChannel(channel)
         }
@@ -188,10 +180,10 @@ class CameraMonitorService : Service() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     val channel = NotificationChannel(
                         LIGHT_CHANNEL_ID,
-                        "見守りカメラ ライト状態通知",
+                        "同期（状態）",
                         NotificationManager.IMPORTANCE_DEFAULT
                     ).apply {
-                        description = "内カメの画面ライトが点灯したときに稼働・録画状態を通知します"
+                        description = "データの同期状況を表示します"
                     }
                     manager.createNotificationChannel(channel)
                 }
@@ -206,15 +198,11 @@ class CameraMonitorService : Service() {
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
 
-                val body = if (isRecording) {
-                    "見守りカメラ録画中：内カメの画面ライトを点灯しました"
-                } else {
-                    "見守りカメラ稼働中：内カメの画面ライトを点灯しました"
-                }
+                val body = "データを同期しています"
 
                 val notification = NotificationCompat.Builder(context, LIGHT_CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.ic_menu_camera)
-                    .setContentTitle("見守りカメラ：画面ライト点灯中")
+                    .setSmallIcon(android.R.drawable.ic_popup_sync)
+                    .setContentTitle("同期中")
                     .setContentText(body)
                     .setAutoCancel(true)
                     .setCategory(NotificationCompat.CATEGORY_STATUS)
@@ -251,10 +239,10 @@ class CameraMonitorService : Service() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     val channel = NotificationChannel(
                         CLIENT_NOTIFY_CHANNEL_ID,
-                        "見守りカメラ クライアント通知",
+                        "同期（通知）",
                         NotificationManager.IMPORTANCE_HIGH
                     ).apply {
-                        description = "接続中のクライアントから送られた通知を表示します"
+                        description = "データの同期状況を表示します"
                     }
                     manager.createNotificationChannel(channel)
                 }
@@ -270,9 +258,9 @@ class CameraMonitorService : Service() {
                 )
 
                 val notification = NotificationCompat.Builder(context, CLIENT_NOTIFY_CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.ic_dialog_info)
-                    .setContentTitle("見守りカメラ")
-                    .setContentText("クライアントから通知があります")
+                    .setSmallIcon(android.R.drawable.ic_popup_sync)
+                    .setContentTitle("同期中")
+                    .setContentText("データを同期しています")
                     .setAutoCancel(true)
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setCategory(NotificationCompat.CATEGORY_MESSAGE)
