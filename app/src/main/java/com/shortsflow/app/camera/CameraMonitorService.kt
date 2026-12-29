@@ -130,7 +130,9 @@ class CameraMonitorService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "shortsflow_camera_monitor"
+        private const val LIGHT_CHANNEL_ID = "shortsflow_camera_light_events"
         private const val NOTIFICATION_ID = 4102
+        private const val FRONT_LIGHT_NOTIFICATION_ID = 4103
 
         const val ACTION_START_OR_UPDATE = "com.shortsflow.app.camera.ACTION_START_OR_UPDATE"
         const val ACTION_STOP = "com.shortsflow.app.camera.ACTION_STOP"
@@ -160,8 +162,72 @@ class CameraMonitorService : Service() {
         }
 
         fun stop(context: Context) {
+            cancelFrontScreenLightNotification(context)
             val intent = Intent(context, CameraMonitorService::class.java)
             runCatching { context.stopService(intent) }
+        }
+
+        /**
+         * Posts a standard, transparent ShortsFlow status notification when the front-camera
+         * white screen light is turned ON while monitoring camera mode is active.
+         */
+        fun notifyFrontScreenLightOn(context: Context, isRecording: Boolean) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.POST_NOTIFICATIONS
+                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+
+            runCatching {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val channel = NotificationChannel(
+                        LIGHT_CHANNEL_ID,
+                        "見守りカメラ ライト状態通知",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    ).apply {
+                        description = "内カメの画面ライトが点灯したときに稼働・録画状態を通知します"
+                    }
+                    manager.createNotificationChannel(channel)
+                }
+
+                val openIntent = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val openPending = PendingIntent.getActivity(
+                    context,
+                    2,
+                    openIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+
+                val body = if (isRecording) {
+                    "見守りカメラ録画中：内カメの画面ライトを点灯しました"
+                } else {
+                    "見守りカメラ稼働中：内カメの画面ライトを点灯しました"
+                }
+
+                val notification = NotificationCompat.Builder(context, LIGHT_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.ic_menu_camera)
+                    .setContentTitle("見守りカメラ：画面ライト点灯中")
+                    .setContentText(body)
+                    .setAutoCancel(true)
+                    .setCategory(NotificationCompat.CATEGORY_STATUS)
+                    .setContentIntent(openPending)
+                    .build()
+
+                manager.notify(FRONT_LIGHT_NOTIFICATION_ID, notification)
+            }
+        }
+
+        fun cancelFrontScreenLightNotification(context: Context) {
+            runCatching {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                manager.cancel(FRONT_LIGHT_NOTIFICATION_ID)
+            }
         }
     }
 }

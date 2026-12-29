@@ -471,15 +471,21 @@ class MonitoringCameraController(
 
         if (!status.isFrontCamera) {
             cameraCapturer?.setTorchEnabled(enabled)
+            CameraMonitorService.cancelFrontScreenLightNotification(appContext)
         } else {
             // Front camera uses standard visible white screen light in CameraBroadcasterScreen
             cameraCapturer?.setTorchEnabled(false)
+            if (enabled) {
+                CameraMonitorService.notifyFrontScreenLightOn(appContext, status.isRecording)
+            } else {
+                CameraMonitorService.cancelFrontScreenLightNotification(appContext)
+            }
         }
 
         _uiState.update { state ->
             val note = when {
                 !enabled -> "ライト OFF"
-                status.isFrontCamera -> "内カメ白い画面ライト ON"
+                status.isFrontCamera -> "内カメ白い画面ライト ON（ステータス通知送信）"
                 else -> "外カメLEDフラッシュ ON"
             }
             state.copy(
