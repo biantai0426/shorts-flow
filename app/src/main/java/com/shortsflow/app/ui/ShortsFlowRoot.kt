@@ -128,6 +128,8 @@ fun ShortsFlowRoot(
     var showGoogleLogin by remember { mutableStateOf(false) }
     var isFeedModalOpen by remember { mutableStateOf(false) }
     var isPeekingLiveCamera by remember { mutableStateOf(false) }
+    var showCameraScreen by remember { mutableStateOf(false) }
+    var searchLongPressHandled by remember { mutableStateOf(false) }
 
     val isOverlayOpen = activeChannel != null || showGoogleLogin
     val isFeedVisible = selectedDestination == MainDestination.FEED && !isOverlayOpen
@@ -231,8 +233,8 @@ fun ShortsFlowRoot(
                 ) {
                     MainDestination.entries.forEach { dest ->
                         val selected = selectedDestination == dest
-                        val itemModifier = if (dest == MainDestination.FEED) {
-                            Modifier.pointerInput(cameraState.isClientConnected) {
+                        val itemModifier = when (dest) {
+                            MainDestination.FEED -> Modifier.pointerInput(cameraState.isClientConnected) {
                                 awaitEachGesture {
                                     awaitFirstDown(requireUnconsumed = false)
                                     val holdJob = if (cameraState.isClientConnected) {
@@ -250,15 +252,32 @@ fun ShortsFlowRoot(
                                     }
                                 }
                             }
-                        } else {
-                            Modifier
+
+                            MainDestination.SEARCH -> Modifier.pointerInput(Unit) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    searchLongPressHandled = false
+                                    val holdJob = scope.launch {
+                                        delay(400L)
+                                        searchLongPressHandled = true
+                                        showCameraScreen = true
+                                    }
+                                    waitForUpOrCancellation()
+                                    holdJob.cancel()
+                                }
+                            }
+
+                            else -> Modifier
                         }
 
                         NavigationBarItem(
                             modifier = itemModifier,
                             selected = selected,
                             onClick = {
-                                if (!isPeekingLiveCamera) {
+                                if (dest == MainDestination.SEARCH && searchLongPressHandled) {
+                                    searchLongPressHandled = false
+                                } else if (!isPeekingLiveCamera) {
+                                    showCameraScreen = false
                                     selectedDestination = dest
                                 }
                             },
@@ -336,6 +355,10 @@ fun ShortsFlowRoot(
                             feedViewModel.openCustomQueue(title, videos, startIndex)
                         }
                     )
+                }
+
+                showCameraScreen -> {
+                    CameraScreen(viewModel = cameraViewModel)
                 }
 
                 else -> {
