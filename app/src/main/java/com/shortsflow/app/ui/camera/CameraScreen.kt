@@ -475,12 +475,6 @@ private fun CameraBroadcasterView(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    StatusBadgePill(
-                        isRecording = status.isRecording,
-                        isEncrypting = status.isEncrypting,
-                        elapsedSec = status.recordingElapsedSec,
-                        label = if (isBroadcast) "見守りカメラ配信中（内カメ画面ライト）" else "見守りカメラ稼働中（内カメ画面ライト）"
-                    )
                     Surface(
                         color = Color.Black.copy(alpha = 0.78f),
                         shape = RoundedCornerShape(14.dp)
@@ -532,12 +526,10 @@ private fun CameraBroadcasterView(
                             modifier = Modifier
                                 .size(10.dp)
                                 .clip(CircleShape)
-                                .background(if (status.isRecording) Color(0xFFB71C1C) else Color(0xFF7F3333))
+                                .background(Color(0xFF7F3333))
                         )
                         Text(
-                            text = if (status.isRecording) {
-                                "見守りカメラ 録画中 ${formatCameraElapsed(status.recordingElapsedSec)}"
-                            } else if (isBroadcast) {
+                            text = if (isBroadcast) {
                                 "見守りカメラ 配信稼働中（接続: ${status.connectedClients}）"
                             } else {
                                 "見守りカメラ 稼働中"
@@ -548,7 +540,7 @@ private fun CameraBroadcasterView(
                     }
 
                     Text(
-                        text = "ナイト省電力表示中（稼働・録画ステータス常時表示）",
+                        text = "ナイト省電力表示中",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFF6B2A2A)
                     )
@@ -586,17 +578,6 @@ private fun CameraBroadcasterView(
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "終了", tint = Color.White)
                     }
-
-                    StatusBadgePill(
-                        isRecording = status.isRecording,
-                        isEncrypting = status.isEncrypting,
-                        elapsedSec = status.recordingElapsedSec,
-                        label = if (isBroadcast) {
-                            "配信稼働中 (接続:${status.connectedClients})"
-                        } else {
-                            "単体カメラ稼働中"
-                        }
-                    )
 
                     if (isBroadcast) {
                         IconButton(
