@@ -29,14 +29,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Set up Android SDK
-        uses: androidsdk/setup-android@v1
-        with:
-          sdk-path: /usr/local/lib/android/sdk
-
-      - name: Accept SDK licenses and install dependencies
-        run: |
-          echo "y" | sudo /usr/local/lib/android/sdk/cmdline-tools/bin/sdkmanager --licenses
-          echo "sdk.dir=/usr/local/lib/android/sdk" >> /home/runner/work/shorts-flow/shorts-flow/local.properties
+        uses: android-actions/setup-android@v3
 
       - name: Make gradlew executable
         run: chmod +x gradlew
